@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse Gadget 設定ツール（USB）</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif;
+         margin: 0; padding: 16px; line-height: 1.5; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  section { border: 1px solid #8886; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  label { display: block; font-size: 13px; margin: 10px 0 4px; }
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%; box-sizing: border-box; padding: 8px; font-size: 14px;
+    border: 1px solid #8888; border-radius: 6px; background: transparent; color: inherit; }
+  .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 120px; }
+  .row > button { flex: 0 0 auto; }
+  button { padding: 8px 14px; font-size: 14px; border-radius: 6px; border: 1px solid #8888;
+           background: #8882; color: inherit; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .note { font-size: 12px; opacity: .75; margin-top: 6px; }
+  .warn { font-size: 13px; color: #b45309; }
+  table { border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 3px 10px 3px 0; vertical-align: top; }
+  th { opacity: .7; font-weight: normal; white-space: nowrap; }
+  #log { background: #111; color: #ddd; font: 11px/1.45 ui-monospace, monospace;
+         height: 220px; overflow-y: auto; padding: 8px; border-radius: 6px;
+         white-space: pre-wrap; word-break: break-all; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+         background: #999; vertical-align: middle; margin-right: 6px; }
+  .dot.on { background: #22c55e; }
+  .saved-item { display: flex; gap: 8px; align-items: center; margin: 4px 0; font-size: 13px; }
+  .saved-item span { flex: 1; }
+  .saved-item button { padding: 3px 10px; font-size: 12px; }
+  .chk { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-top: 4px; }
+  .chk input { width: auto; }
+</style>
+</head>
+<body>
+<main>
+<h1>Muse Gadget 設定ツール</h1>
+<p class="note">Waveshare ESP32-S3-Touch-LCD-3.5-C（統合ファーム v1.2.1以降）用。
+USBケーブルで接続し、Chrome / Edge の Web Serial で設定を読み書きします。
+入力した設定は、このPCのブラウザに自動保存されます（デバイスへは「送信／保存」ボタンを押したときだけ送られます）。</p>
+
+<section>
+  <h2>接続</h2>
+  <div class="row">
+    <div><span class="dot" id="connDot"></span><span id="connText">未接続</span></div>
+    <button id="connectBtn" class="primary">デバイスに接続</button>
+    <button id="disconnectBtn" disabled>切断</button>
+    <button id="statusBtn" disabled>状態を更新</button>
+  </div>
+  <p class="warn" id="serialWarn" hidden>このブラウザでは Web Serial が使えません。Chrome または Edge で開いてください。
+  ファイルから開いて接続できない場合は、このファイルのあるフォルダで <code>python3 -m http.server 8000</code> を実行し、
+  <code>http://localhost:8000/</code> から開いてください。</p>
+</section>
+
+<section>
+  <h2>デバイスの状態</h2>
+  <table>
+    <tr><th>ファームウェア</th><td id="stVersion">—</td></tr>
+    <tr><th>SDKトークン</th><td id="stToken">—</td></tr>
+    <tr><th>Wi-Fi</th><td id="stWifi">—</td></tr>
+    <tr><th>VOICEVOX</th><td id="stVv">—</td></tr>
+  </table>
+  <label>保存済みネットワーク（デバイス側）</label>
+  <div id="savedList"><span class="note">（状態を取得すると表示されます）</span></div>
+</section>
+
+<section>
+  <h2>SDKトークン（APIキー）</h2>
+  <label for="sdkToken">Muse Gadget SDK トークン（mgst_…）</label>
+  <input type="password" id="sdkToken" autocomplete="off" placeholder="mgst_...">
+  <label class="chk"><input type="checkbox" data-show="sdkToken"> 表示する</label>
+  <div class="row" style="margin-top:10px">
+    <button id="sendTokenBtn" disabled>デバイスへ送信</button>
+  </div>
+  <p class="note">送信するとデバイスに保存され、自動で再起動します（USB接続は切れるので、再起動後に接続し直してください）。
+  トークンの値はデバイスから読み出すことはできません（設定済みかどうかだけ分かります）。</p>
+</section>
+
+<section>
+  <h2>Wi-Fi（複数AP）</h2>
+  <p class="note">優先順に最大8件まで登録できます。デバイスは保存済みAPのうち近くにあるものへ自動接続します。</p>
+  <div id="apList"></div>
+  <div class="row" style="margin-top:10px">
+    <button id="addApBtn">＋ APを追加</button>
+    <button id="sendWifiBtn" disabled>デバイスへ保存</button>
+    <button id="rebootBtn" disabled>デバイスを再起動</button>
+  </div>
+  <p class="note">保存先は Muse アプリのプロビジョニングと同じ保存領域です（最大8件）。
+  新しいネットワークへの接続は、再起動するか次回の再接続時に行われます。</p>
+</section>
+
+<section>
+  <h2>まとめて設定</h2>
+  <p class="note">Wi-Fi（複数AP）→ VOICEVOX → SDKトークンの順に一括送信します。
+  トークン保存でデバイスが再起動するため、トークンは最後に送ります。再起動後に接続し直して状態を確認してください。</p>
+  <div class="row" style="margin-top:10px">
+    <button id="sendAllBtn" class="primary" disabled>すべてデバイスへ送信</button>
+  </div>
+</section>
+
+<section>
+  <h2>VOICEVOX（読み上げ）</h2>
+  <label for="vvUrl">エンジンのURL</label>
+  <input type="text" id="vvUrl" autocomplete="off" placeholder="http://192.168.0.10:50021">
+  <label for="vvSpeaker">話者ID（例: 3 = ずんだもん ノーマル）</label>
+  <input type="number" id="vvSpeaker" min="0" max="9999" placeholder="3">
+  <div class="row" style="margin-top:10px">
+    <button id="sendVvBtn" disabled>デバイスへ送信</button>
+  </div>
+  <p class="note">空欄の項目は送信されません。URLだけ、話者だけの変更もできます。</p>
+</section>
+
+<section>
+  <h2>PC側の保存（プロファイル）</h2>
+  <p class="note">上の入力内容は自動でこのブラウザに保存されています。プロファイルに名前を付けて保存すると、
+  自宅／外出先などの切り替えができます。パスワード類もブラウザ内に平文で保存されるので、共用PCでは使わないでください。</p>
+  <label for="profileName">プロファイル名</label>
+  <div class="row">
+    <input type="text" id="profileName" placeholder="例: 自宅">
+    <button id="saveProfileBtn">プロファイルとして保存</button>
+  </div>
+  <label for="profileSelect">保存済みプロファイル</label>
+  <div class="row">
+    <select id="profileSelect"></select>
+    <button id="loadProfileBtn">読み込み</button>
+    <button id="deleteProfileBtn">削除</button>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="exportBtn">JSONでエクスポート</button>
+    <button id="importBtn">JSONをインポート</button>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
+    <button id="wipeBtn">PC側の保存をすべて消去</button>
+  </div>
+</section>
+
+<section>
+  <h2>ログ</h2>
+  <div id="log"></div>
+  <div class="row" style="margin-top:8px">
+    <button id="clearLogBtn">ログをクリア</button>
+  </div>
+  <p class="note">送信コマンドのトークンとWi-Fiパスワードは、ログでは伏せて表示します（デバイスの起動ログもここに流れます）。</p>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const FIELDS = ["sdkToken", "vvUrl", "vvSpeaker"];
+const MAX_APS = 8;
+const LS_KEY = "gadgetSettings.v1";
+const LS_PROFILES = "gadgetSettings.profiles.v1";
+
+/* ---------- Wi-Fi AP rows ---------- */
+function addApRow(ssid, pass) {
+  const list = $("apList");
+  if (list.children.length >= MAX_APS) { logLine("APは最大" + MAX_APS + "件です"); return; }
+  const row = document.createElement("div");
+  row.className = "ap-row";
+  const n = list.children.length + 1;
+  row.innerHTML =
+    '<label>AP ' + n + '（優先順）</label>' +
+    '<div class="row">' +
+    '<input type="text" class="ap-ssid" autocomplete="off" placeholder="SSID（例: TP-Link_XXXX）">' +
+    '<input type="password" class="ap-pass" autocomplete="off" placeholder="パスワード">' +
+    '<button type="button" class="ap-del">削除</button>' +
+    '</div>' +
+    '<label class="chk"><input type="checkbox" class="ap-show"> パスワードを表示する</label>';
+  row.querySelector(".ap-ssid").value = ssid || "";
+  row.querySelector(".ap-pass").value = pass || "";
+  row.querySelector(".ap-del").addEventListener("click", () => {
+    row.remove(); renumberAps(); persist();
+  });
+  row.querySelector(".ap-show").addEventListener("change", (e) => {
+    row.querySelector(".ap-pass").type = e.target.checked ? "text" : "password";
+  });
+  for (const inp of row.querySelectorAll("input")) {
+    inp.addEventListener("input", persist);
+  }
+  list.appendChild(row);
+  renumberAps();
+}
+function renumberAps() {
+  const rows = $("apList").children;
+  for (let i = 0; i < rows.length; i++) {
+    rows[i].querySelector("label").textContent = "AP " + (i + 1) + "（優先順）";
+  }
+  $("addApBtn").disabled = rows.length >= MAX_APS;
+}
+function collectAps() {
+  const aps = [];
+  for (const row of $("apList").children) {
+    const ssid = row.querySelector(".ap-ssid").value;
+    if (ssid) aps.push({ ssid: ssid, pass: row.querySelector(".ap-pass").value });
+  }
+  return aps;
+}
+function applyAps(aps) {
+  $("apList").innerHTML = "";
+  const list = (aps && aps.length) ? aps.slice(0, MAX_APS) : [{ ssid: "", pass: "" }];
+  for (const ap of list) addApRow(ap.ssid, ap.pass);
+}
+$("addApBtn").addEventListener("click", () => { addApRow("", ""); persist(); });
+
+/* ---------- PC-side storage ---------- */
+function collectFields() {
+  const o = { aps: collectAps() };
+  for (const f of FIELDS) o[f] = $(f).value;
+  return o;
+}
+function applyFields(o) {
+  if (!o) { applyAps(null); return; }
+  for (const f of FIELDS) if (typeof o[f] === "string") $(f).value = o[f];
+  /* Old single-AP saves: wifiSsid / wifiPass. */
+  const aps = Array.isArray(o.aps) ? o.aps
+    : (o.wifiSsid ? [{ ssid: o.wifiSsid, pass: o.wifiPass || "" }] : null);
+  applyAps(aps);
+  persist();
+}
+function persist() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(collectFields())); } catch (e) {}
+}
+function loadProfiles() {
+  try { return JSON.parse(localStorage.getItem(LS_PROFILES) || "{}"); }
+  catch (e) { return {}; }
+}
+function refreshProfileSelect() {
+  const sel = $("profileSelect");
+  const names = Object.keys(loadProfiles());
+  sel.innerHTML = "";
+  for (const n of names) {
+    const opt = document.createElement("option");
+    opt.value = n; opt.textContent = n;
+    sel.appendChild(opt);
+  }
+  if (!names.length) {
+    const opt = document.createElement("option");
+    opt.textContent = "（なし）"; opt.value = "";
+    sel.appendChild(opt);
+  }
+}
+for (const f of FIELDS) $(f).addEventListener("input", persist);
+try { applyFields(JSON.parse(localStorage.getItem(LS_KEY) || "null")); } catch (e) {}
+refreshProfileSelect();
+
+$("saveProfileBtn").addEventListener("click", () => {
+  const name = $("profileName").value.trim();
+  if (!name) { logLine("プロファイル名を入力してください"); return; }
+  const p = loadProfiles();
+  p[name] = collectFields();
+  localStorage.setItem(LS_PROFILES, JSON.stringify(p));
+  refreshProfileSelect();
+  $("profileSelect").value = name;
+  logLine("プロファイル「" + name + "」をPCに保存しました");
+});
+$("loadProfileBtn").addEventListener("click", () => {
+  const name = $("profileSelect").value;
+  const p = loadProfiles();
+  if (!name || !p[name]) { logLine("読み込むプロファイルがありません"); return; }
+  applyFields(p[name]);
+  logLine("プロファイル「" + name + "」を読み込みました");
+});
+$("deleteProfileBtn").addEventListener("click", () => {
+  const name = $("profileSelect").value;
+  const p = loadProfiles();
+  if (!name || !p[name]) return;
+  delete p[name];
+  localStorage.setItem(LS_PROFILES, JSON.stringify(p));
+  refreshProfileSelect();
+  logLine("プロファイル「" + name + "」を削除しました");
+});
+$("exportBtn").addEventListener("click", () => {
+  const data = { app: "gadget-settings", version: 1,
+                 current: collectFields(), profiles: loadProfiles() };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "gadget-settings.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$("importBtn").addEventListener("click", () => $("importFile").click());
+$("importFile").addEventListener("change", async () => {
+  const file = $("importFile").files[0];
+  $("importFile").value = "";
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.profiles) localStorage.setItem(LS_PROFILES, JSON.stringify(data.profiles));
+    if (data.current) applyFields(data.current);
+    refreshProfileSelect();
+    logLine("インポートしました");
+  } catch (e) { logLine("インポートに失敗しました: " + e.message); }
+});
+$("wipeBtn").addEventListener("click", () => {
+  if (!confirm("PC側に保存した設定とプロファイルをすべて消去しますか？")) return;
+  localStorage.removeItem(LS_KEY);
+  localStorage.removeItem(LS_PROFILES);
+  for (const f of FIELDS) $(f).value = "";
+  applyAps(null);
+  refreshProfileSelect();
+  logLine("PC側の保存を消去しました");
+});
+for (const chk of document.querySelectorAll("[data-show]")) {
+  chk.addEventListener("change", () => {
+    $(chk.dataset.show).type = chk.checked ? "text" : "password";
+  });
+}
+
+/* ---------- log ---------- */
+function logLine(text) {
+  const el = $("log");
+  el.textContent += text + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+$("clearLogBtn").addEventListener("click", () => { $("log").textContent = ""; });
+
+/* ---------- Web Serial ---------- */
+let port = null, writer = null, reader = null, reading = false;
+let lastStatus = null;
+
+let deviceReady = false;
+function setConnected(on) {
+  if (!on) deviceReady = false;
+  $("connDot").className = "dot" + (on ? " on" : "");
+  $("connText").textContent = on
+    ? (deviceReady ? "接続中（設定できます）" : "接続中（起動待ち）")
+    : "未接続";
+  $("connectBtn").disabled = on;
+  $("disconnectBtn").disabled = !on;
+  $("statusBtn").disabled = !on;
+  /* Sending before the console answers loses the commands (the
+   * device is still booting after the port-open reset), so the
+   * send buttons stay disabled until the first status reply. */
+  $("sendTokenBtn").disabled = !deviceReady;
+  $("sendWifiBtn").disabled = !deviceReady;
+  $("rebootBtn").disabled = !deviceReady;
+  $("sendVvBtn").disabled = !deviceReady;
+  $("sendAllBtn").disabled = !deviceReady;
+}
+if (!("serial" in navigator)) $("serialWarn").hidden = false;
+
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    setConnected(true);
+    logLine("— 接続しました。デバイスの起動を待っています —");
+    reading = true;
+    readLoop();
+    /* Opening the port resets the device; commands sent while it
+     * boots are dropped, so keep asking for the status until the
+     * console answers. */
+    const ok = await requestStatus(30000);
+    if (ok) {
+      deviceReady = true;
+      setConnected(true);
+      logLine("— デバイスが応答しました。設定できます —");
+    } else if (writer) {
+      logLine("⚠ デバイスから応答がありません。別のUSB機器（ESP-Mosaico等）のポートを選んでいないか、"
+        + "ファームが v1.2.1 以降かを確認して、切断してから接続し直してください。");
+    }
+  } catch (e) {
+    if (e.name !== "NotFoundError") logLine("接続に失敗しました: " + e.message);
+  }
+}
+async function disconnect() {
+  reading = false;
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (writer) { writer.releaseLock(); writer = null; } } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  port = null; reader = null;
+  setConnected(false);
+  logLine("— 切断しました —");
+}
+async function readLoop() {
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    reader = port.readable.getReader();
+    while (reading) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        buf += decoder.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/\r$/, "");
+          buf = buf.slice(i + 1);
+          if (line) handleLine(line);
+        }
+      }
+    }
+  } catch (e) {
+    if (reading) logLine("読み取りが終了しました: " + e.message);
+  } finally {
+    try { if (reader) reader.releaseLock(); } catch (e) {}
+    if (reading) { reading = false; setConnected(false); }
+  }
+}
+function maskForLog(cmd) {
+  if (cmd.startsWith("sdk_token=")) return "sdk_token=••••";
+  if (cmd.startsWith("wifi_set=")) {
+    const t = cmd.indexOf("\t");
+    return t >= 0 ? cmd.slice(0, t) + "\t••••" : cmd;
+  }
+  return cmd;
+}
+async function sendCommand(cmd, logIt = true) {
+  if (!writer) { logLine("未接続です"); return; }
+  if (logIt) logLine("> " + maskForLog(cmd));
+  await writer.write(new TextEncoder().encode(">" + cmd + "\n"));
+}
+/* Waiters for "@..." reply lines, resolved from handleLine. */
+const ackWaiters = [];
+function waitAck(prefix, timeoutMs) {
+  return new Promise((resolve) => {
+    const w = { prefix, resolve,
+                timer: setTimeout(() => {
+                  const i = ackWaiters.indexOf(w);
+                  if (i >= 0) ackWaiters.splice(i, 1);
+                  resolve(null);
+                }, timeoutMs) };
+    ackWaiters.push(w);
+  });
+}
+/* Send a command and wait for its "@name ok/error" reply; one retry,
+ * since a command that lands while the device is still booting (or
+ * rebooting) is silently dropped. Returns the reply line or null. */
+async function sendCommandAck(cmd, ackPrefix, timeoutMs = 6000) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!writer) { logLine("未接続です"); return null; }
+    const waiting = waitAck(ackPrefix, timeoutMs);
+    await sendCommand(cmd);
+    const reply = await waiting;
+    if (reply) return reply;
+    if (attempt === 0) logLine("…応答がないので再送します");
+  }
+  logLine("⚠ 応答がありませんでした: " + maskForLog(cmd));
+  return null;
+}
+/* Ask for the status until the console answers (it may still be
+ * booting after the port-open reset). */
+async function requestStatus(totalMs) {
+  const deadline = Date.now() + totalMs;
+  while (writer && Date.now() < deadline) {
+    const waiting = waitAck("@settings {", 2500);
+    await sendCommand("settings_status", false);
+    if (await waiting) return true;
+  }
+  return false;
+}
+function handleLine(line) {
+  for (let i = ackWaiters.length - 1; i >= 0; i--) {
+    if (line.startsWith(ackWaiters[i].prefix)) {
+      const w = ackWaiters.splice(i, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(line);
+    }
+  }
+  if (line.startsWith("@settings {")) {
+    try { lastStatus = JSON.parse(line.slice(10)); renderStatus(); return; }
+    catch (e) { /* fall through to log */ }
+  }
+  logLine(line);
+  if (line === "@sdk_token ok") logLine("→ トークンを保存しました。デバイスが再起動します。再起動後に接続し直してください。");
+  if (line === "@wifi_set ok") logLine("→ Wi-Fiを保存しました。再起動すると接続します。");
+  if (line === "@settings_reboot ok") logLine("→ 再起動します。USB接続が切れたら接続し直してください。");
+}
+function renderStatus() {
+  const s = lastStatus;
+  if (!s) return;
+  $("stVersion").textContent = "v" + (s.version || "?");
+  $("stToken").textContent = s.sdk_token ? "設定済み" : "未設定";
+  if (s.wifi_connected) {
+    $("stWifi").textContent = "接続中: " + (s.wifi_ssid || "?") +
+      (s.wifi_ip ? " / " + s.wifi_ip : "") +
+      (typeof s.wifi_rssi === "number" ? " / RSSI " + s.wifi_rssi : "");
+  } else if (s.wifi_joining) {
+    $("stWifi").textContent = "接続試行中: " + s.wifi_joining;
+  } else {
+    $("stWifi").textContent = "未接続";
+  }
+  const vv = [];
+  if (s.vv_url) vv.push(s.vv_url);
+  if (typeof s.vv_speaker === "number") vv.push("話者 " + s.vv_speaker);
+  $("stVv").textContent = vv.length ? vv.join(" / ") : "未設定";
+  const list = $("savedList");
+  list.innerHTML = "";
+  const saved = Array.isArray(s.wifi_saved) ? s.wifi_saved : [];
+  if (!saved.length) {
+    list.innerHTML = '<span class="note">（保存済みネットワークはありません）</span>';
+  }
+  for (const ssid of saved) {
+    const row = document.createElement("div");
+    row.className = "saved-item";
+    const span = document.createElement("span");
+    span.textContent = ssid;
+    const btn = document.createElement("button");
+    btn.textContent = "削除";
+    btn.addEventListener("click", async () => {
+      if (confirm("デバイスから「" + ssid + "」を削除しますか？")) {
+        await sendCommandAck("wifi_forget=" + ssid, "@wifi_forget");
+        await requestStatus(8000);
+      }
+    });
+    row.appendChild(span); row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+
+$("connectBtn").addEventListener("click", connect);
+$("disconnectBtn").addEventListener("click", disconnect);
+$("statusBtn").addEventListener("click", async () => {
+  if (await requestStatus(8000)) {
+    deviceReady = true;
+    setConnected(true);
+  } else {
+    logLine("⚠ 状態を取得できませんでした");
+  }
+});
+$("sendTokenBtn").addEventListener("click", async () => {
+  const v = $("sdkToken").value.trim();
+  if (!v) { logLine("トークンが空です"); return; }
+  await sendCommandAck("sdk_token=" + v, "@sdk_token");
+});
+async function sendWifiAps() {
+  const aps = collectAps();
+  if (!aps.length) { logLine("SSIDが空です"); return false; }
+  /* The firmware puts each newly saved network first, so send in
+   * reverse to leave AP 1 as the preferred network. */
+  let ok = true;
+  for (const ap of aps.slice().reverse()) {
+    const reply = await sendCommandAck(
+      "wifi_set=" + ap.ssid + "\t" + ap.pass, "@wifi_set");
+    if (!reply || !reply.includes(" ok")) ok = false;
+  }
+  return ok;
+}
+$("sendWifiBtn").addEventListener("click", async () => {
+  if (await sendWifiAps()) {
+    logLine("→ Wi-Fiを保存しました");
+    await requestStatus(8000);
+  }
+});
+$("sendAllBtn").addEventListener("click", async () => {
+  if (!writer) { logLine("未接続です"); return; }
+  logLine("— まとめて設定を開始します —");
+  await sendWifiAps();
+  const url = $("vvUrl").value.trim();
+  const sp = $("vvSpeaker").value.trim();
+  if (url) await sendCommandAck("vv_url=" + url, "@vv_url");
+  if (sp) await sendCommandAck("vv_speaker=" + sp, "@vv_speaker");
+  const token = $("sdkToken").value.trim();
+  if (token) {
+    /* Saving the token reboots the device; it goes last. */
+    const reply = await sendCommandAck("sdk_token=" + token, "@sdk_token");
+    if (reply && reply.includes(" ok")) {
+      logLine("— 設定が終わりました。再起動後に接続し直して状態を確認してください —");
+    }
+  } else {
+    await requestStatus(8000);
+    logLine("— まとめて設定が終わりました —");
+  }
+});
+$("rebootBtn").addEventListener("click", () => sendCommand("settings_reboot"));
+$("sendVvBtn").addEventListener("click", async () => {
+  const url = $("vvUrl").value.trim();
+  const sp = $("vvSpeaker").value.trim();
+  if (!url && !sp) { logLine("VOICEVOXの入力が空です"); return; }
+  if (url) await sendCommandAck("vv_url=" + url, "@vv_url");
+  if (sp) await sendCommandAck("vv_speaker=" + sp, "@vv_speaker");
+  await requestStatus(8000);
+});
+setConnected(false);
+</script>
+</body>
+</html>

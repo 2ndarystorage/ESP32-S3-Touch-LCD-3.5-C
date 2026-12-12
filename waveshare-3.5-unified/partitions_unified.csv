@@ -1,0 +1,12 @@
+# Unified partition table for Waveshare ESP32-S3-Touch-LCD-3.5-C dual firmware
+# Gadget (full UI) in ota_0, Xiaozhi in ota_1. 16MB flash, table offset 0x8000.
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0xC000,
+otadata,    data, ota,     0x15000,  0x2000,
+phy_init,   data, phy,     0x17000,  0x1000,
+ota_0,      app,  ota_0,   0x20000,  0x400000,
+ota_1,      app,  ota_1,   0x420000, 0x340000,
+assets,     data, spiffs,  0x760000, 0x280000,
+apps,       data, littlefs,0x9E0000, 0x100000,
+files,      data, littlefs,0xAE0000, 0x100000,
+# 0xBE0000 onwards unallocated

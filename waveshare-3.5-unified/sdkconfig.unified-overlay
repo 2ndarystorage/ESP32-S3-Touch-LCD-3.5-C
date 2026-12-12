@@ -1,0 +1,48 @@
+# Overlay for the unified dual-firmware partition table.
+# Applied last, after sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd-35
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/home/hatch/workspace/waveshare-gadget-media/partitions_unified.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000
+# Dual-firmware rules (DESIGN.md section 8): neither firmware may run its
+# self-OTA, because each would treat the other's slot as its update target.
+# Gadget OTA is therefore off (overrides devices/sdkconfig.muse) and updates
+# are USB-only. The dual-firmware gate enables the system.switch_to_xiaozhi
+# Link command in main/app.c.
+# CONFIG_HOMEHUB_OTA_ENABLED is not set
+CONFIG_HOMEHUB_DUAL_FIRMWARE_XIAOZHI=y
+# PhotoDongle-compatible BLE photo receive (DESIGN.md section 3.2): the
+# FFF0 service rides on Link's BLE server as part of the companion
+# registration; received JPEGs go to the SD card's /media/photos and are
+# shown full screen.
+CONFIG_HOMEHUB_PHOTO_RX=y
+# VOICEVOX read-aloud: the voicevox.say Link command synthesises text
+# with a VOICEVOX ENGINE on the LAN (set with >vv_url= / >vv_speaker=
+# over the serial console) and plays it through the speaker.
+CONFIG_HOMEHUB_VOICEVOX=y
+# On-device news browser: 20 categories of Japanese RSS headlines
+# (NHK / Google News) fetched over Wi-Fi and shown on the touch panel.
+CONFIG_HOMEHUB_NEWS_VIEW=y
+# Weather line on the photo frame clock (Open-Meteo, no API key;
+# default location is the Kawasaki Takatsu / Setagaya area).
+CONFIG_HOMEHUB_WEATHER=y
+# Media hub: APPS panel with the MP3 player, MJPEG video player,
+# hourglass timer, text reader and translator; the photo channel also
+# receives MP3 / MJPEG / WAV / text files, and the photo display
+# follows the IMU orientation.
+CONFIG_HOMEHUB_MEDIA_HUB=y
+# Built-in OV5640 camera: capture to the SD photo folder, preview, and
+# send the photo to Muse with optional typed text from the APPS panel.
+CONFIG_HOMEHUB_WAVESHARE_CAMERA=y
+CONFIG_MUSE_CJK_FONT_JP=y
+
+# Anti-aliased caption base font (Montserrat 14) instead of unscii-16 (DESIGN.md section 16).
+CONFIG_MUSE_CAPTION_FONT_SMOOTH=y
+
+# Status corners: date/weekday/time top-left, battery icon + percent
+# top-right (DESIGN.md section 17).
+CONFIG_MUSE_UI_STATUS_CORNERS=y
+CONFIG_MUSE_UI_ORIENT_DEBUG=y
+CONFIG_HOMEHUB_NEWS_MURMUR=y
+# Firmware version shown in settings_status / boot log. Bump per DESIGN.md section.
+CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
+CONFIG_APP_PROJECT_VER="1.3.9"
