@@ -106,11 +106,11 @@ if(CONFIG_HOMEHUB_XIAO_SENSE_CAMERA)
 endif()
 
 if(CONFIG_HOMEHUB_WAVESHARE_CAMERA)
-    list(APPEND GADGET_SRCS "waveshare_camera.c")
+    list(APPEND GADGET_SRCS "waveshare_camera.c" "camera_avi.c")
 endif()
 
 if(CONFIG_HOMEHUB_ESP32_CAMERA)
-    list(APPEND GADGET_REQUIRES esp32-camera)
+    list(APPEND GADGET_REQUIRES esp32-camera espressif__esp_new_jpeg)
 endif()
 
 # E-paper has its own status screen in place of led_status.c, with
@@ -136,6 +136,10 @@ endif()
 
 if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
+endif()
+
+if(CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35)
+    list(APPEND GADGET_SRCS "waveshare_clock.c")
 endif()
 
 if(CONFIG_HOMEHUB_VOICEVOX)

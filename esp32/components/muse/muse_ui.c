@@ -15,6 +15,9 @@
  */
 
 #include "muse_ui.h"
+#include "muse_camera_ui.h"
+#include "muse_image_state.h"
+#include "muse_clock_format.h"
 #if CONFIG_MUSE_LATEST_REPLY
 #include "muse_latest_reply.h"
 #endif
@@ -219,9 +222,10 @@ static bool s_caption_shown;
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
 static lv_obj_t *s_power_lbl;
+static lv_obj_t *s_status_row;
 #if CONFIG_MUSE_UI_STATUS_CORNERS
-static lv_obj_t *s_clock_lbl;   /* date/weekday/time, top-right */
-static lv_obj_t *s_batt_lbl;    /* battery icon + percent, top-left */
+static lv_obj_t *s_clock_lbl;   /* date/weekday/time, top-left */
+static lv_obj_t *s_batt_lbl;    /* battery icon + percent, top-right */
 #endif
 #if CONFIG_MUSE_UI_ORIENT_DEBUG
 static lv_obj_t *s_orient_lbl;  /* raw accel + rotation, bottom-right */
@@ -315,6 +319,39 @@ static int s_media_count;
 static int s_media_pend;              /* 0 none, 1 list, 2 text, 3 close, 4 root */
 static bool s_media_open;
 static int s_media_owner;             /* muse_ui_media_owner_t, 0 = root/none */
+
+/* Camera controls are updated only by the LVGL task. */
+static lv_obj_t *s_cam_panel, *s_cam_status, *s_cam_record_label;
+static muse_camera_cb_t s_cam_cb;
+static atomic_bool s_cam_want;
+static bool s_cam_recording, s_cam_pending;
+static char s_cam_text[160];
+void muse_ui_camera_callback(muse_camera_cb_t cb) { s_cam_cb = cb; }
+void muse_ui_camera_view(bool visible, bool recording, const char *status)
+{
+    if (!s_media_mutex) return;
+    xSemaphoreTake(s_media_mutex, portMAX_DELAY);
+    s_cam_want = visible; s_cam_recording = recording; s_cam_pending = true;
+    snprintf(s_cam_text, sizeof(s_cam_text), "%s", status ? status : "");
+    xSemaphoreGive(s_media_mutex);
+}
+static void camera_sync(void)
+{
+    if (!s_cam_panel || !s_media_mutex || xSemaphoreTake(s_media_mutex, 0) != pdTRUE) return;
+    if (s_cam_pending) {
+        if (s_cam_want) lv_obj_remove_flag(s_cam_panel, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_cam_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(s_cam_status, s_cam_text);
+        lv_label_set_text(s_cam_record_label, s_cam_recording ? "録画停止" : "動画録画");
+        s_cam_pending = false;
+    }
+    xSemaphoreGive(s_media_mutex);
+}
+static void on_camera_action(lv_event_t *e)
+{
+    muse_state_poke();
+    if (s_cam_cb) s_cam_cb((muse_camera_action_t)(intptr_t)lv_event_get_user_data(e));
+}
 
 /* Photo AI button and keyboard panel. The callback is armed from the
  * camera task after a capture; status/close requests cross to the
@@ -1656,6 +1693,7 @@ static void build_screen(void)
 
     /* Status line: connectivity icons + power. */
     lv_obj_t *status = lv_obj_create(face);
+    s_status_row = status;
     lv_obj_remove_style_all(status);
     lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -1671,16 +1709,6 @@ static void build_screen(void)
     lv_obj_add_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN);
 #endif
     s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
-#if CONFIG_MUSE_UI_STATUS_CORNERS
-    /* Date/weekday/time top-right and the battery icon + percentage
-     * top-left (clear of the mic hint icon); update_power() fills both. */
-    if (!s_small) {
-        s_clock_lbl = make_label(face, caption_font(), COLOR_LIT);
-        lv_obj_align(s_clock_lbl, LV_ALIGN_TOP_RIGHT, -8, 10);
-        s_batt_lbl = make_label(face, &lv_font_montserrat_14, COLOR_LIT);
-        lv_obj_align(s_batt_lbl, LV_ALIGN_TOP_LEFT, 40, 10);
-    }
-#endif
 #if CONFIG_MUSE_UI_ORIENT_DEBUG
     if (!s_small) {
         s_orient_lbl = make_label(face, &lv_font_montserrat_14, COLOR_DIM);
@@ -1920,7 +1948,7 @@ static void frame_button_sync(void)
     if (!s_frame_btn) {
         return;
     }
-    bool want = s_frame_btn_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
+    bool want = !s_cam_want && s_frame_btn_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
                 s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                 (s_face_active || s_image_dsc.data != NULL);
     if (!want) {
@@ -1974,7 +2002,7 @@ static void list_button_sync(void)
     if (!s_list_btn) {
         return;
     }
-    bool want = s_list_btn_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
+    bool want = !s_cam_want && s_list_btn_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
                 s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                 s_image_dsc.data != NULL;
     if (!want) {
@@ -2188,7 +2216,7 @@ static void news_apply(int mode)
 static void news_sync(void)
 {
     if (s_news_btn) {
-        bool want = s_news_cb != NULL && !s_news_open && !s_media_open && !s_photo_ai_open &&
+        bool want = !s_cam_want && s_news_cb != NULL && !s_news_open && !s_media_open && !s_photo_ai_open &&
                     !muse_menu_is_open() &&
                     s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                     (s_face_active || s_image_dsc.data != NULL);
@@ -2437,7 +2465,7 @@ static void media_sync(void)
                 any_cb = true;
             }
         }
-        bool want = any_cb && !s_media_open && !s_news_open && !s_photo_ai_open &&
+        bool want = !s_cam_want && any_cb && !s_media_open && !s_news_open && !s_photo_ai_open &&
                     !muse_menu_is_open() &&
                     s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                     (s_face_active || s_image_dsc.data != NULL);
@@ -2781,7 +2809,7 @@ static void photo_ai_sync(void)
         }
     }
     if (s_photo_ai_btn) {
-        bool want = s_photo_ai_cb != NULL && !s_photo_ai_open &&
+        bool want = !s_cam_want && s_photo_ai_cb != NULL && !s_photo_ai_open &&
                     !s_news_open && !s_media_open && !muse_menu_is_open() &&
                     s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                     s_image_dsc.data != NULL;
@@ -2800,7 +2828,7 @@ static void tap_overlay_sync(void)
     if (!s_tap_overlay) {
         return;
     }
-    bool want = s_tap_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
+    bool want = !s_cam_want && s_tap_cb != NULL && !s_photo_ai_open && !muse_menu_is_open() &&
                 s_pair && lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) &&
                 s_image_dsc.data != NULL;
     lv_obj_set_flag(s_tap_overlay, LV_OBJ_FLAG_HIDDEN, !want);
@@ -2916,6 +2944,21 @@ static void build_overlays(void)
     lv_obj_set_pos(s_image, 0, 0);
     lv_obj_add_flag(s_image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_image, on_image_clicked, LV_EVENT_CLICKED, NULL);
+#if CONFIG_MUSE_UI_STATUS_CORNERS
+    /* Top layer keeps the clock visible over photos, below dialogs/cover. */
+    if (muse_board->width >= 320 && muse_board->height >= 320) {
+        s_clock_lbl = make_label(lv_layer_top(), caption_font(), COLOR_LIT);
+        lv_obj_set_style_bg_color(s_clock_lbl, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(s_clock_lbl, LV_OPA_70, 0);
+        lv_obj_set_style_pad_all(s_clock_lbl, 3, 0);
+        lv_obj_remove_flag(s_clock_lbl, LV_OBJ_FLAG_CLICKABLE);
+        lv_label_set_text(s_clock_lbl, "--月--日(-) --:--");
+        lv_obj_align(s_clock_lbl, LV_ALIGN_TOP_LEFT, 8, 6);
+        s_batt_lbl = make_label(lv_layer_top(), &lv_font_montserrat_14, COLOR_LIT);
+        lv_obj_remove_flag(s_batt_lbl, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(s_batt_lbl, LV_ALIGN_TOP_RIGHT, -8, 9);
+    }
+#endif
 #if CONFIG_MUSE_WATCHER_CAMERA
     s_camera_hint = lv_btn_create(scr);
     lv_obj_set_size(s_camera_hint, 244, 46);
@@ -3088,7 +3131,7 @@ static void build_overlays(void)
      * timer, reader, translator), stacked above the NEWS button.
      * media_sync() minds its visibility. */
     s_media_btn = lv_btn_create(lv_layer_top());
-    lv_obj_set_size(s_media_btn, 56, 48);
+    lv_obj_set_size(s_media_btn, 48, 48);
     lv_obj_align(s_media_btn, LV_ALIGN_BOTTOM_LEFT, 10, -122);
     lv_obj_set_style_bg_color(s_media_btn, lv_color_hex(0x201a35), 0);
     lv_obj_set_style_bg_opa(s_media_btn, LV_OPA_90, 0);
@@ -3111,7 +3154,8 @@ static void build_overlays(void)
     const esp_app_desc_t *ver_desc = esp_app_get_description();
     lv_label_set_text_fmt(s_version_lbl, "v%s",
                           ver_desc ? ver_desc->version : "?");
-    lv_obj_align(s_version_lbl, LV_ALIGN_TOP_RIGHT, -6, 6);
+    /* Reserve 84 px plus a 8 px gap for the battery icon and 100%. */
+    lv_obj_align(s_version_lbl, LV_ALIGN_TOP_RIGHT, -92, 6);
     lv_obj_remove_flag(s_version_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     /* News panel: full-screen sheet above the buttons (the sleep
@@ -3266,6 +3310,30 @@ static void build_overlays(void)
      * under the sleep cover. */
     photo_ai_build();
 #endif
+
+    s_cam_panel = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_cam_panel);
+    lv_obj_set_size(s_cam_panel, lv_pct(100), lv_pct(100));
+    lv_obj_remove_flag(s_cam_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_cam_panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    s_cam_status = make_label(s_cam_panel, caption_font(), COLOR_LIT);
+    lv_obj_set_width(s_cam_status, lv_pct(96));
+    lv_obj_align(s_cam_status, LV_ALIGN_TOP_LEFT, 8, 40);
+    lv_obj_set_style_bg_color(s_cam_status, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_cam_status, LV_OPA_70, 0);
+    static const char *cam_titles[] = {"静止画", "動画録画", "保存一覧", "閉じる"};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *b = lv_btn_create(s_cam_panel);
+        lv_obj_set_size(b, i == 1 ? 106 : 88, 44);
+        lv_obj_align(b, i == 2 ? LV_ALIGN_TOP_RIGHT : i == 0 ? LV_ALIGN_BOTTOM_LEFT :
+                         i == 1 ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_BOTTOM_RIGHT,
+                         i == 0 ? 6 : i == 1 ? 0 : -6, i == 2 ? 76 : -8);
+        lv_obj_set_style_bg_color(b, lv_color_hex(i == 1 ? 0x9b2233 : 0x302c45), 0);
+        lv_obj_t *l = make_label(b, caption_font(), COLOR_LIT);
+        lv_label_set_text(l, cam_titles[i]); lv_obj_center(l);
+        if (i == 1) s_cam_record_label = l;
+        lv_obj_add_event_cb(b, on_camera_action, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
 
     /* Sleep cover: swallows the waking touch. */
     s_cover = lv_obj_create(lv_layer_top());
@@ -3551,24 +3619,16 @@ static void update_power(float now)
     }
 #if CONFIG_MUSE_UI_STATUS_CORNERS
     if (s_clock_lbl) {
-        /* System time is UTC (SNTP); the corners show JST, like the
-         * photo frame's clock. Blank until SNTP has set the clock. */
-        static const char *const wday[] = {"日", "月", "火", "水",
-                                           "木", "金", "土"};
-        char cbuf[48] = "";
-        time_t t = time(NULL) + 9 * 3600;
-        struct tm tmv;
-        if (gmtime_r(&t, &tmv) && tmv.tm_year + 1900 >= 2025) {
-            snprintf(cbuf, sizeof(cbuf), "%d年%d月%d日（%s）%02d:%02d",
-                     tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
-                     wday[tmv.tm_wday % 7], tmv.tm_hour, tmv.tm_min);
-        }
+        char cbuf[48];
+        muse_clock_format((int64_t)time(NULL), cbuf, sizeof(cbuf));
+        lv_obj_set_flag(s_clock_lbl, LV_OBJ_FLAG_HIDDEN, !s_face_active);
         if (strcmp(cbuf, lv_label_get_text(s_clock_lbl)) != 0) {
             lv_obj_set_style_text_font(s_clock_lbl, caption_font_for(cbuf), 0);
             lv_label_set_text(s_clock_lbl, cbuf);
         }
     }
     if (s_batt_lbl) {
+        lv_obj_set_flag(s_batt_lbl, LV_OBJ_FLAG_HIDDEN, !s_face_active);
         char bbuf[32] = "";
         if (p.battery_pct >= 0) {
             const char *icon = p.charging ? LV_SYMBOL_CHARGE
@@ -3847,7 +3907,6 @@ static void update_status(muse_mode_t mode, float now)
         set_full_reply(s_caption_shown && (mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING));
     }
 #endif
-    update_power(now);
 }
 
 static volatile bool s_snapshot;
@@ -3933,7 +3992,33 @@ static void display_rotation_sync(void)
         bool portrait = (want == 90 || want == 270);
         int w = portrait ? muse_board->height : muse_board->width;
         int h = portrait ? muse_board->width : muse_board->height;
+        /* The image API and caption layout must use the new logical size
+         * too. Keeping 480x320 here clips portrait images and touch overlays. */
+        if (w != s_w || h != s_h) {
+            image_hide_locked();
+            xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+            s_w = w;
+            s_h = h;
+            xSemaphoreGive(s_image_mutex);
+            if (s_small && s_caption_lbl) {
+                lv_obj_set_width(s_caption_lbl, w);
+#if CONFIG_MUSE_CJK_FONT
+                muse_state_set_cjk_page((w - 2 * CJK_BAND_PAD) /
+                    lv_font_get_glyph_width(caption_font(), 'M', ' '), s_cjk_lines);
+#endif
+#if CONFIG_MUSE_SMALL_FULL_REPLY
+                s_full_size = -1;
+#endif
+            }
+        }
         lv_display_set_resolution(disp, w, h);
+#if CONFIG_MUSE_UI_STATUS_CORNERS && CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+        /* Portrait's narrower header needs its own row beneath the clock. */
+        lv_obj_align(s_status_row, LV_ALIGN_TOP_MID, 0, portrait ? 34 : 1);
+        lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, portrait ? 56 : 22);
+        int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
+        lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, (portrait ? 58 : 24) + state_h);
+#endif
         /* Fixed-size pieces follow the new frame; aligned layout and
          * the percentage-sized panels follow on their own. */
         if (s_photo_ai_kb) {
@@ -3983,9 +4068,12 @@ static void frame_tick(lv_timer_t *timer)
     news_sync();
     media_sync();
     photo_ai_sync();
+    camera_sync();
     float mode_t;
     muse_mode_t mode = muse_state_mode(&mode_t);
     float now = (float)esp_timer_get_time() / 1e6f;
+    /* Images return before update_status(); the corner clock still ticks. */
+    update_power(now);
 
     if (mode != s_last_mode) {
         if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
@@ -4197,8 +4285,10 @@ bool muse_ui_image_size(int *w, int *h)
         return false;
     }
     if (s_ready) {
+        xSemaphoreTake(s_image_mutex, portMAX_DELAY);
         *w = s_w;
         *h = s_h;
+        xSemaphoreGive(s_image_mutex);
         return true;
     }
     if (muse_board && muse_board->width > 0 && muse_board->height > 0) {
@@ -4268,10 +4358,12 @@ void muse_ui_image_done(void)
 
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
 {
-    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_w || y + h > s_h) {
+    if (!s_ready) return false;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_w || y + h > s_h) {
+        xSemaphoreGive(s_image_mutex);
         return false;
     }
-    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     bool wake = false;
     if (!s_image_buf) {
         /* The first rectangle of an image: a black screen to draw onto. */
@@ -4314,6 +4406,15 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     }
     xSemaphoreGive(s_image_mutex);
     return true;
+}
+
+bool muse_ui_image_present(void)
+{
+    if (!s_ready || !s_image_mutex) return false;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    bool present = s_image_buf != NULL;
+    xSemaphoreGive(s_image_mutex);
+    return present;
 }
 
 void muse_ui_image_hide(void)

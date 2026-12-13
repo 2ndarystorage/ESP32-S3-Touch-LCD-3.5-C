@@ -12,6 +12,17 @@
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+#include "muse_voice.h"
+#include "muse_settings.h"
+#include "muse_clock_format.h"
+#include "waveshare_clock.h"
+#include "waveshare_camera.h"
+#include "orientation.h"
+#include "photo_rx.h"
+extern bool muse_orient_debug(int *, int *, int *, int *);
+#endif
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
@@ -37,6 +48,35 @@ static void print_status(void)
     }
     const esp_app_desc_t *app = esp_app_get_description();
     cJSON_AddStringToObject(root, "version", app ? app->version : "?");
+    cJSON_AddNumberToObject(root, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(root, "dma_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    int64_t now = (int64_t)time(NULL);
+    char clock_text[48];
+    muse_clock_format(now, clock_text, sizeof(clock_text));
+    cJSON_AddStringToObject(root, "clock_jst", clock_text);
+    cJSON_AddNumberToObject(root, "clock_epoch", (double)now);
+    cJSON_AddNumberToObject(root, "rtc_epoch", (double)waveshare_clock_rtc_epoch());
+    float applied;
+    if (photo_rx_level_status(&applied)) cJSON_AddNumberToObject(root, "photo_level_applied", applied);
+    float angle; bool reliable;
+    if (orientation_level(&angle, &reliable)) {
+        cJSON_AddNumberToObject(root, "photo_level_degrees", angle);
+        cJSON_AddBoolToObject(root, "photo_level_reliable", reliable);
+    }
+    cJSON_AddNumberToObject(root, "volume", muse_settings_volume());
+    cJSON_AddBoolToObject(root, "speaker_on", muse_settings_speaker_on());
+    int x, y, z, degrees;
+    if (muse_orient_debug(&x, &y, &z, &degrees)) {
+        cJSON *imu = cJSON_AddObjectToObject(root, "orientation");
+        if (imu) {
+            cJSON_AddNumberToObject(imu, "x_mg", x);
+            cJSON_AddNumberToObject(imu, "y_mg", y);
+            cJSON_AddNumberToObject(imu, "z_mg", z);
+            cJSON_AddNumberToObject(imu, "degrees", degrees);
+        }
+    }
+#endif
     const char *tok = identity_sdk_token();
     cJSON_AddBoolToObject(root, "sdk_token", tok && tok[0]);
 
@@ -64,16 +104,25 @@ static void print_status(void)
         }
     }
 
-    wifi_known_list_t list;
-    int n = wifi_known_load(&list);
+    /* Eight AP records include proxy credentials and exceed the serial
+     * task's old 3.5 KB stack. Keep them on the heap and wipe after use. */
+    wifi_known_list_t *list = malloc(sizeof(*list));
+    if (!list) {
+        cJSON_Delete(root);
+        printf("@settings error memory\n");
+        fflush(stdout);
+        return;
+    }
+    int n = wifi_known_load(list);
     cJSON *saved = cJSON_AddArrayToObject(root, "wifi_saved");
     if (saved) {
         for (int i = 0; i < n; i++) {
             cJSON_AddItemToArray(saved,
-                                 cJSON_CreateString(list.nets[i].ssid));
+                                 cJSON_CreateString(list->nets[i].ssid));
         }
     }
-    wifi_known_wipe(&list);
+    wifi_known_wipe(list);
+    free(list);
 
 #if CONFIG_HOMEHUB_VOICEVOX
     char vv_url[256];
@@ -99,6 +148,25 @@ static void print_status(void)
 
 bool settings_console_command(const char *line)
 {
+#if CONFIG_HOMEHUB_WAVESHARE_CAMERA
+    if (waveshare_camera_console(line)) return true;
+#endif
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    if (strncmp(line, "clock_set=", 10) == 0) {
+        char *end;
+        int64_t epoch = strtoll(line + 10, &end, 10);
+        esp_err_t err = end == line + 10 || *end ? ESP_ERR_INVALID_ARG : waveshare_clock_set(epoch);
+        printf("@clock_set %s\n", err == ESP_OK ? "ok" : esp_err_to_name(err));
+        fflush(stdout);
+        return true;
+    }
+    if (strcmp(line, "audio_test") == 0) {
+        muse_voice_request_loopback();
+        printf("@audio_test queued\n");
+        fflush(stdout);
+        return true;
+    }
+#endif
     if (strcmp(line, "settings_status") == 0) {
         print_status();
         return true;

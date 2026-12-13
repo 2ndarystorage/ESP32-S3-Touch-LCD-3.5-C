@@ -432,14 +432,14 @@ menu "Muse"
             slightly smaller. Takes about 50 KB of flash.
 
     config MUSE_UI_STATUS_CORNERS
-        bool "Status corners (date/time top-right, battery top-left)"
+        bool "Status corners (date/time top-left, battery top-right)"
         default n
         help
-            Show the date, weekday and time (JST) at the top-right of
+            Show the date, weekday and time (JST) at the top-left of
             the face screen and a battery icon with the charge
-            percentage at the top-left, updated once a second. For
+            percentage at the top-right, updated once a second. For
             wide screens with a battery; the clock reads the SNTP-set
-            system time and stays blank until it is set.
+            system time and shows placeholders until it is set.
 
     config MUSE_UI_ORIENT_DEBUG
         bool "Orientation debug readout (raw accel, bottom-right)"

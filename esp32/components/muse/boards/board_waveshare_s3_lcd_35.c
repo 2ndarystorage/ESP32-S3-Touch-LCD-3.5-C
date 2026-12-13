@@ -70,6 +70,7 @@ static const char *TAG = "board";
 #define EXP_REG_CFG 0x03
 #define EXP_LCD_CS  (1 << 0)
 #define EXP_LCD_RST (1 << 1)
+#define EXP_PA_EN   (1 << 7)    /* NS4150B CTRL, active high (EXIO7) */
 #define TOUCH_ADDR 0x38
 #define TOUCH_REG_TD_STATUS 0x02
 #define TOUCH_REG_P1 0x03       /* XH, XL, YH, YL; high nibble of XH/YH */
@@ -136,7 +137,7 @@ static esp_err_t expander_init(void)
     /* CS low (panel selected) and RST low, then release RST after 100 ms. */
     ESP_RETURN_ON_ERROR(reg_write(s_exp, EXP_REG_OUT, 0x00), TAG, "expander out");
     ESP_RETURN_ON_ERROR(reg_read(s_exp, EXP_REG_CFG, &cfg), TAG, "expander cfg");
-    ESP_RETURN_ON_ERROR(reg_write(s_exp, EXP_REG_CFG, cfg & ~(EXP_LCD_CS | EXP_LCD_RST)),
+    ESP_RETURN_ON_ERROR(reg_write(s_exp, EXP_REG_CFG, cfg & ~(EXP_LCD_CS | EXP_LCD_RST | EXP_PA_EN)),
                         TAG, "expander dir");
     vTaskDelay(pdMS_TO_TICKS(100));
     ESP_RETURN_ON_ERROR(reg_write(s_exp, EXP_REG_OUT, EXP_LCD_RST), TAG, "expander rst");
@@ -313,6 +314,10 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     adapter_cfg.task_core_id = MUSE_UI_CORE;
     adapter_cfg.task_priority = MUSE_UI_PRIORITY;
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    /* Keep contiguous internal DMA memory for camera and SD staging. */
+    adapter_cfg.stack_in_psram = true;
+#endif
     if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
         return NULL;
     }
@@ -411,12 +416,30 @@ static void display_pause(bool pause)
     }
 }
 
+/* P7 is a real amplifier enable, separate from the codec DAC. Keep it
+ * low during setup/close and raise it only after the codec is ready. An ESP
+ * reset does not reset the expander, so its direction must be explicit. */
+static void audio_power(bool on)
+{
+    uint8_t out = 0;
+    esp_err_t err = reg_read(s_exp, EXP_REG_OUT, &out);
+    if (err == ESP_OK) {
+        out = on ? (out | EXP_PA_EN) : (out & ~EXP_PA_EN);
+        err = reg_write(s_exp, EXP_REG_OUT, out);
+    }
+    if (err != ESP_OK) ESP_LOGE(TAG, "speaker amp: %s", esp_err_to_name(err));
+}
+
 /* One ES8311 does both directions over a duplex I2S bus, MCLK from its pin. */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
     i2s_chan_handle_t tx, rx;
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    /* 60 ms per direction, 10 ms per descriptor. The default duplex
+     * rings consume >11 KB of scarce internal SRAM before codec metadata. */
+    chan_cfg.dma_desc_num = 6;
+    chan_cfg.dma_frame_num = 160;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx, &rx), TAG, "i2s channel");
     const i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
@@ -445,7 +468,7 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
         .ctrl_if = ctrl_if,
         .gpio_if = gpio_if,
         .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
-        .pa_pin = GPIO_NUM_NC,              /* no amp GPIO; the speaker is always enabled */
+        .pa_pin = GPIO_NUM_NC,              /* amplifier is on expander P7 */
         .use_mclk = true,
         .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
     };
@@ -500,6 +523,7 @@ static const muse_board_t s_board = {
     .display_pause = display_pause,
     .set_display_rotation = set_display_rotation,
     .audio_init = audio_init,
+    .audio_power = audio_power,
     .mic_slot = 0,
     .poll_buttons = poll_buttons,
     .read_power = read_power,

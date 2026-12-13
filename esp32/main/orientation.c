@@ -26,13 +26,18 @@
  *
  * Axis map: the panel frame wants gravity as (right, down) in
  * milli-g. The IMU's mounting on this board is not documented, so
- * the map is two named transforms below; the settled sample is
+ * the map is in orientation_math.h; the settled sample is
  * logged on every change ("orient: x=.. y=.. z=.. -> .."), which is
  * enough to correct the map from one serial capture if a hold comes
  * out rotated the wrong way.
  */
 
 #include "orientation.h"
+#include "orientation_math.h"
+#include "photo_level_math.h"
+#include <stdatomic.h>
+static _Atomic float s_level_degrees;
+static atomic_bool s_level_have, s_level_reliable;
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -53,7 +58,6 @@ extern i2c_master_bus_handle_t board_waveshare_s3_lcd_35_i2c_bus(void);
 #define QMI8658_ADDR 0x6B
 #define ORIENT_POLL_MS 100
 #define ORIENT_SETTLE_POLLS 4    /* candidate must hold ~400 ms */
-#define ORIENT_DOMINANCE 120     /* winner axis >= 1.2x the other (x10) */
 
 static i2c_master_dev_handle_t s_dev;
 static orient_t s_current = ORIENT_LANDSCAPE;
@@ -94,15 +98,19 @@ static bool imu_enable(void)
         s_dev = NULL;
         return false;
     }
-    if (reg_write(0x60, 0xB0) != ESP_OK) return false;   /* reset */
+    if (reg_write(0x60, 0xB0) != ESP_OK) goto fail;   /* reset */
     vTaskDelay(pdMS_TO_TICKS(20));
     uint8_t res = 0;
-    if (reg_read(0x4D, &res, 1) != ESP_OK || res != 0x80) return false;
-    if (reg_write(0x02, 0x40) != ESP_OK) return false;   /* CTRL1: auto-inc */
-    if (reg_write(0x03, 0x0D) != ESP_OK) return false;   /* CTRL2: +-2g, 21 Hz LP */
-    if (reg_write(0x08, 0x21) != ESP_OK) return false;   /* CTRL7: accel on, poll */
+    if (reg_read(0x4D, &res, 1) != ESP_OK || res != 0x80) goto fail;
+    if (reg_write(0x02, 0x40) != ESP_OK) goto fail;   /* CTRL1: auto-inc */
+    if (reg_write(0x03, 0x0D) != ESP_OK) goto fail;   /* CTRL2: +-2g, 21 Hz LP */
+    if (reg_write(0x08, 0x21) != ESP_OK) goto fail;   /* CTRL7: accel on, poll */
     ESP_LOGI(TAG, "QMI8658 enabled");
     return true;
+fail:
+    i2c_master_bus_rm_device(s_dev);
+    s_dev = NULL;
+    return false;
 }
 
 /* Read one sample in milli-g, sensor coordinates. */
@@ -119,38 +127,6 @@ static bool imu_read(int *x, int *y, int *z)
     *y = raw[1] * 1000 / 16384;
     *z = raw[2] * 1000 / 16384;
     return true;
-}
-
-/*
- * Sensor -> panel frame. Panel gravity: gx = toward the panel's
- * right edge, gy = toward the panel's bottom edge, in milli-g.
- * An accelerometer at rest reports specific force, +1 g along the
- * axis pointing up, so gravity along an edge is the negation of
- * the raw reading on the axis pointing at that edge. Assumed
- * mounting (to confirm from the change logs on hardware):
- * sensor +X = panel right, sensor +Y = panel top, hence
- * gx = -x and gy = +y. (The earlier map had both signs flipped,
- * which classified every hold rotated 180 degrees.)
- */
-static void to_panel(int x, int y, int *gx, int *gy)
-{
-    *gx = -x;
-    *gy = y;
-}
-
-static orient_t classify(int gx, int gy, int gz)
-{
-    int ax = abs(gx), ay = abs(gy), az = abs(gz);
-    if (az > ax && az > ay) {
-        return s_current;   /* lying flat: keep the last hold */
-    }
-    if (ay * 10 >= ax * ORIENT_DOMINANCE) {
-        return gy > 0 ? ORIENT_LANDSCAPE : ORIENT_UPSIDE_DOWN;
-    }
-    if (ax * 10 >= ay * ORIENT_DOMINANCE) {
-        return gx > 0 ? ORIENT_PORTRAIT_A : ORIENT_PORTRAIT_B;
-    }
-    return s_current;       /* diagonal: not a hold */
 }
 
 static const char *orient_name(orient_t o)
@@ -175,7 +151,10 @@ static void orient_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(ORIENT_POLL_MS));
         if (!imu_enable()) continue;
         int x, y, z;
-        if (!imu_read(&x, &y, &z)) continue;
+        if (!imu_read(&x, &y, &z)) {
+            candidate_polls = 0;
+            continue;
+        }
         if (!filter_valid) {
             fx = x; fy = y; fz = z;
             filter_valid = true;
@@ -188,9 +167,15 @@ static void orient_task(void *arg)
         s_last_y = fy;
         s_last_z = fz;
         s_have_sample = true;
-        int gx, gy;
-        to_panel(fx, fy, &gx, &gy);
-        orient_t o = classify(gx, gy, fz);
+        float level;
+        bool reliable = photo_level_gravity(fx, fy, fz, &level);
+        atomic_store(&s_level_reliable, reliable);
+        if (reliable) {
+            if (atomic_load(&s_level_have)) level = photo_level_filter(atomic_load(&s_level_degrees), level);
+            atomic_store(&s_level_degrees, level);
+            atomic_store(&s_level_have, true);
+        }
+        orient_t o = orientation_classify_sensor(fx, fy, fz, s_current);
         if (o == s_current) {
             candidate = o;
             candidate_polls = 0;
@@ -211,10 +196,7 @@ static void orient_task(void *arg)
             /* UI rotation clockwise from landscape: holding the
              * right edge down (portrait-a) turns the device 90
              * degrees clockwise, so the UI counter-rotates. */
-            int degrees = s_current == ORIENT_UPSIDE_DOWN ? 180
-                        : s_current == ORIENT_PORTRAIT_A  ? 270
-                        : s_current == ORIENT_PORTRAIT_B  ? 90
-                                                          : 0;
+            int degrees = orientation_rotation(s_current);
             muse_ui_set_display_rotation(degrees);
         }
     }
@@ -248,9 +230,14 @@ bool muse_orient_debug(int *x, int *y, int *z, int *degrees)
     *x = s_last_x;
     *y = s_last_y;
     *z = s_last_z;
-    *degrees = s_current == ORIENT_UPSIDE_DOWN ? 180
-             : s_current == ORIENT_PORTRAIT_A  ? 270
-             : s_current == ORIENT_PORTRAIT_B  ? 90
-                                               : 0;
+    *degrees = orientation_rotation(s_current);
+    return true;
+}
+
+bool orientation_level(float *degrees, bool *reliable)
+{
+    if (!atomic_load(&s_level_have)) return false;
+    if (degrees) *degrees = atomic_load(&s_level_degrees);
+    if (reliable) *reliable = atomic_load(&s_level_reliable);
     return true;
 }

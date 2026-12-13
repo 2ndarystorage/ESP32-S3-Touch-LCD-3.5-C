@@ -1,0 +1,7 @@
+._*
+.local/
+__pycache__/
+esp32/build*/
+esp32/managed_components/
+esp32/sdkconfig
+esp32/sdkconfig.old

@@ -38,6 +38,10 @@
 #if CONFIG_HOMEHUB_PHOTO_RX
 #include "host/ble_gatt.h"
 #include "photo_rx.h"
+#include "epaper_clock.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+#include "waveshare_clock.h"
+#endif
 #endif
 #if CONFIG_HOMEHUB_VOICEVOX
 #include "voicevox.h"
@@ -756,6 +760,9 @@ static void boot_task(void *arg) {
     xEventGroupWaitBits(s_ready, BIT_STORAGE, pdFALSE, pdTRUE, portMAX_DELAY);
     load_creds();
     muse_app_run(muse_board_get());
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    waveshare_clock_start();
+#endif
 #if CONFIG_CAPABILITIES_REGISTRY
     // The battery as a device for apps, now the board is up. Here rather than
     // in muse_app_run(), so builds without apps keep muse_app.c as it was.
@@ -866,6 +873,10 @@ void muse_glue_storage_ready(void) {
 }
 
 void muse_glue_link_ready(void) {
+#if CONFIG_HOMEHUB_PHOTO_RX
+    /* The default event loop and Wi-Fi netif now exist. */
+    epaper_clock_start();
+#endif
     xEventGroupSetBits(s_ready, BIT_LINK);
 }
 

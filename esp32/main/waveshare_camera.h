@@ -20,18 +20,12 @@
 extern "C" {
 #endif
 
-/*
- * Waveshare ESP32-S3-Touch-LCD-3.5-C built-in OV5640 camera
- * (CONFIG_HOMEHUB_WAVESHARE_CAMERA): the APPS panel's camera row
- * captures an SVGA JPEG, saves it with the received photos on the
- * SD card (/media/photos/IMG_###.jpg, browsable in the photo
- * folder), previews it full screen, and arms the AI button over
- * the preview for sending it to Muse with optional typed text.
- */
-
 /* Register the APPS callback and start the camera task. Call once,
  * after photo_rx_start(). */
 void waveshare_camera_start(void);
+
+#include <stdbool.h>
+bool waveshare_camera_console(const char *line);
 
 #ifdef __cplusplus
 }

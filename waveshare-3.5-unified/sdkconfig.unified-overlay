@@ -1,7 +1,7 @@
 # Overlay for the unified dual-firmware partition table.
 # Applied last, after sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-lcd-35
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/home/hatch/workspace/waveshare-gadget-media/partitions_unified.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_unified.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 # Dual-firmware rules (DESIGN.md section 8): neither firmware may run its
 # self-OTA, because each would treat the other's slot as its update target.
@@ -45,4 +45,11 @@ CONFIG_MUSE_UI_ORIENT_DEBUG=y
 CONFIG_HOMEHUB_NEWS_MURMUR=y
 # Firmware version shown in settings_status / boot log. Bump per DESIGN.md section.
 CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
-CONFIG_APP_PROJECT_VER="1.3.9"
+CONFIG_APP_PROJECT_VER="1.3.15"
+
+# Keep normal allocations out of the DMA reserve (I2S / Wi-Fi / USB).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+CONFIG_MUSE_STATIC_BUFFERS_IN_PSRAM=y
+
+CONFIG_CAMERA_PSRAM_DMA=y

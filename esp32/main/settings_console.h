@@ -18,6 +18,7 @@
  *                               uses). Applies on the next reconnect
  *                               or reboot; see settings_reboot.
  *   wifi_forget=<ssid>       -> forget one saved network.
+ *   clock_set=<UTC seconds>  -> set system clock and onboard RTC (Waveshare 3.5).
  *   settings_reboot          -> restart so saved settings apply.
  *
  * Returns true when the line was one of these commands.

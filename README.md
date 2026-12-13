@@ -7,15 +7,15 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.9（`esp32/version.txt`）
+- 現在のバージョン: v1.3.15（`esp32/version.txt`）
 
 ## 主な機能
 
 - 音声チャット（Muse Gadget）、BLE/Wi-Fi転送、フォトフレーム＋時計
 - メディアハブ: 音楽再生（MP3）、動画再生（MJPEG＋WAV）、砂時計タイマー、
   ニュース表示／VOICEVOX読み上げ、読書リーダー、翻訳
-- 内蔵カメラ撮影→SD保存→AIボタン（画像／画像＋テキスト送信）
-- 加速度センサーによる4方向画面回転（横・縦・逆さ）
+- 内蔵カメラのライブ映像、静止画JPEG・マイク音声付きAVI動画の撮影、SD保存、撮影写真のAI送信
+- 加速度センサーによる4方向画面回転（横・縦・逆さ）、SD写真の連続角度補正
 - ステータス四隅表示（日時・バッテリー残量）
 - 省電力: 自動スリープ→ライトスリープ→Deep Sleep（電池駆動時）
 - 定期ニュースつぶやき（毎時0分、7〜22時JST）
@@ -30,20 +30,30 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
 
 ## ビルド
 
-ESP-IDF v6.0.3 が必要。
+ESP-IDF v6.0.3 と Python 3.12以降が必要。このリポジトリはSDK差分のため、
+完全なSDKのローカルGitチェックアウトを指定してビルドする。
+ベースは `2ndarystorage/muse-gadget-mosaico` の
+`5e77fdf9b6ea5b27133ad8864170d6f7ede9ee48` に固定。
+作業用ディレクトリはAPFS/ext4上に作成される（exFATのAppleDoubleによる依存部品の破損判定を回避）。
 
 ```sh
 . ~/esp/esp-idf-v6/export.sh
-idf.py -B build-unified-waveshare-s3-lcd-35 build
+python3 waveshare-3.5-unified/tools/build_firmware.py \
+  --sdk-root /path/to/muse-gadget-mosaico
 ```
 
+出力は `.local/firmware/muse-gadget.bin`。署名用の開発鍵は作業用ディレクトリ内で生成する。
+既存の開発鍵を使う場合は `--signing-key /path/to/dev_signing_key.pem` を指定できる。
+Secure Boot・eFuseの変更は行わない。SDKトークンは既存のNVS設定を使用できる。
+
 SDKCONFIG_DEFAULTS は `sdkconfig.defaults;devices/sdkconfig.muse;`
-`devices/sdkconfig.muse-waveshare-s3-lcd-35;waveshare-3.5-unified/sdkconfig.unified-overlay`。
+`devices/sdkconfig.muse-waveshare-s3-lcd-35;sdkconfig.unified-overlay`。
+スクリプトが共通パーティション表とオーバーレイを配置する。
 
 ## 書き込み（本体のみ差し替え）
 
 ```sh
-esptool --port /dev/cu.usbmodemXXXX --baud 921600 write-flash 0x20000 muse-gadget.bin
+esptool --port /dev/cu.usbmodemXXXX --baud 921600 write-flash 0x20000 .local/firmware/muse-gadget.bin
 ```
 
 ## 設定
@@ -51,3 +61,60 @@ esptool --port /dev/cu.usbmodemXXXX --baud 921600 write-flash 0x20000 muse-gadge
 `waveshare-3.5-unified/tools/gadget-settings.html`（Web Serial）または
 `gadget_settings.py` で、SDKトークン・Wi-Fi AP（複数）・VOICEVOXを設定できる。
 接続直後はデバイスが再起動するため、応答を確認してから送信すること。
+
+## v1.3.10 修正内容
+
+- 回転の主軸判定を12倍から1.2倍に修正。水平・斜め・低加速度では直前の向きを維持。
+- IMU初期化失敗時にハンドルを破棄して再試行できるよう修正。
+- 画面と画像APIの縦横サイズを同期。写真の二重回転を解消し、時計バッファも縦持ちへ対応。
+- I2S DMAをUIより先に確保。DMA量を削減し、音声・アバターの静的バッファと入力タスクをPSRAMへ配置。
+- TCA9554のP7でスピーカーアンプを明示的に有効化。音声停止時はアンプも停止。
+- USB `>settings_status` に内部RAM・DMA空き最大ブロック・加速度・回転角を追加。
+- USB `>audio_test` でスピーカー音をマイクで測定する約30秒のループバックテストを実行。
+
+実機検証結果と残る確認事項は [修正・検証記録](waveshare-3.5-unified/REVIEW-1.3.10.md) を参照。
+
+## v1.3.11 横向きの上下判定修正
+
+実機を正しい横向きで保持したときの加速度 `(1, -974, -87) mg` を基準に、
+Y軸の符号を修正。以前はこの姿勢を逆さと誤判定し、画面全体を180度回していた。
+縦方向の回転とタッチ変換は維持。実測値と反対向きの値を回帰テストへ追加。
+`>settings_status` に音量とスピーカーのオン・オフも表示する。
+
+内蔵MP3音声（通常の音声再生経路）の再生と、実際に声が聞こえることをユーザーが確認済み。
+ニュースのVOICEVOX読み上げにはWi-Fiと設定先エンジンへの接続、Muse会話にはペアリングが必要。
+[追加の検証記録](waveshare-3.5-unified/REVIEW-1.3.11.md)。
+
+## v1.3.12 左上の日時
+
+- 通常画面・写真表示の左上に `12月12日(土) 22:34` の形式で、日本時間の月日・曜日・時刻を表示。
+- 横長レイアウトでも表示し、写真の上で更新する。縦向きでは接続状態の行を下へ移して重なりを防止。
+- PCF85063の内蔵RTCへUTCを保存し、再起動後の時計を復元。日本時間への変換は表示時に行う。
+- `>clock_set=<UTC Unix秒>` でUSB時刻合わせ。`>settings_status` の `clock_jst`・`clock_epoch`・`rtc_epoch` で確認できる。
+- SNTPの開始をWi-Fi初期化後へ移し、Wi-Fiで同期できた時刻もRTCへ保存する。
+
+## v1.3.15 カメラ・SD写真・表示調整
+
+- **APPS → カメラ** でライブ映像を表示。「静止画」でJPEG保存、「動画録画」で録画開始、
+  「録画停止」でもう一度押してマイク音声付きAVIを保存。「閉じる」でも録画を終了する。
+- 保存先はSDカード直下の **`SDcard` フォルダ**（本体側 `/sdcard/SDcard`）。
+  `IMG_年月日_時分秒_連番.jpg` / `VID_年月日_時分秒_連番.avi` として保存し、同名ファイルを上書きしない。
+  「保存一覧」で写真を開ける。AVIはSDカードをパソコンに接続して再生できる。
+- カメラの取付方向を補正。通常の横向きで被写体の上が左へ倒れる画像を90度時計回りへ戻す。
+  プレビューと保存JPEG／AVIの実画素へ反映。動画の向き・解像度は録画開始時に固定する。
+- **SDカードの写真表示** は、QMI8658の重力方向から細かな角度を求め、画像のみを連続回転する。
+  角度を平滑化し、平置きや強い加速度では直前の角度を維持する。
+  画像を切り取らず収めるため傾きに応じて縮小し、余白を黒で表示。保存ファイル自体は変更しない。
+  ボタン、左上の日付・時刻、写真フレームの時計は連続回転させない。
+- APPSとNEWSのボタン幅を48pxに統一。バージョン表示を左へ移し、バッテリー表示の領域を確保。
+- カメラDMAをPSRAMへ配置。SDはDMA用のバッファで複数セクタをまとめて転送し、録画時の遅延を抑える。
+  音声は既存のマイク読み取りから非同期に複製し、音声チャットとのI2S競合を防ぐ。
+- 動画は停止時にAVI索引・ヘッダーを確定してから正式なファイル名へ変更する。
+  録画中の電源断やSDエラー時は `.part` / `.idx` を残す。SDカードのフォーマットは行わない。
+
+USB診断: `>camera_open` / `>camera_photo` / `>camera_record` / `>camera_stop` /
+`>camera_close` / `>camera_files` / `>camera_status`。
+`>settings_status` の `photo_level_degrees` は重力から求めた補正角、
+`photo_level_applied` は写真へ実際に適用した画面内の補正角。
+
+詳細は [v1.3.15の修正・検証記録](waveshare-3.5-unified/REVIEW-1.3.15.md) を参照。

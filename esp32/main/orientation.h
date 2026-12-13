@@ -15,6 +15,7 @@
  */
 
 #pragma once
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,3 +58,6 @@ int orientation_generation(void);
 #ifdef __cplusplus
 }
 #endif
+
+/* Continuous counter-clockwise image correction; holds the last angle when flat. */
+bool orientation_level(float *degrees, bool *reliable);

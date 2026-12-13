@@ -69,6 +69,11 @@
  */
 
 #include "photo_rx.h"
+#include "camera_image.h"
+#include "photo_level_math.h"
+#include <stdatomic.h>
+#include "orientation_math.h"
+#include "muse_image_state.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -269,6 +274,7 @@ typedef enum {
     MSG_MEDIA_TIMER,    /* APPS panel timer event: data is ev + index */
     MSG_VIDEO_TAP,      /* a tap while a video plays: stop it */
     MSG_SHOW_PHOTO,     /* camera preview: data is the saved path */
+    MSG_CAMERA_BEGIN,
     MSG_OPEN_FOLDER,    /* open the photo folder grid */
 } msg_type_t;
 
@@ -418,6 +424,7 @@ static void clock_pattern_save(void)
 /* ---------------- SD card ---------------------------------------- */
 
 static sdmmc_card_t *s_card;
+static void *s_sd_dma;
 static bool s_sd_mounted;
 static SemaphoreHandle_t s_sd_lock;   /* mount + photo numbering */
 
@@ -485,6 +492,10 @@ static esp_err_t sd_ensure_locked(void)
     }
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    /* PSRAM buffers need a DMA bounce buffer. Batch 16 sectors instead of
+     * the IDF zero/default (one sector and card-ready wait per write). */
+    host.unaligned_multi_block_rw_max_chunk_size = 16;
+    host.dma_aligned_buffer = s_sd_dma;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 1;
     slot.clk = SD_PIN_CLK;
@@ -493,7 +504,7 @@ static esp_err_t sd_ensure_locked(void)
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
     const esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {
         .format_if_mount_failed = false,
-        .max_files = 4,
+        .max_files = 8,
         .allocation_unit_size = 0,
     };
     esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot,
@@ -579,6 +590,7 @@ static void frame_step(int dir);
 /* Media hub pieces defined with the transfer handlers below. */
 static void timer_tap(void);
 static void timer_tick(void);
+static void timer_render(void);
 static void timer_on_frame_exit(void);
 static void video_tick(void);
 #endif
@@ -638,6 +650,24 @@ static int s_weather_drawn_gen;   /* weather generation last drawn */
 static int s_panel_w = 480, s_panel_h = 320;
 static uint16_t *s_frame_fb;      /* panel framebuffer, swapped RGB565 */
 static uint16_t *s_clock_save;    /* photo pixels under the clock band */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+static uint16_t *s_level_source;
+static char s_level_path[512];
+static int s_level_w, s_level_h;
+static _Atomic float s_level_drawn;
+static uint32_t s_level_tick_ms;
+static atomic_bool s_level_enabled;
+static void photo_level_stop(void)
+{
+    s_level_enabled = false;
+    heap_caps_free(s_level_source); s_level_source = NULL;
+    s_level_path[0] = 0;
+}
+static bool photo_level_tick(void);
+#else
+static void photo_level_stop(void) {}
+#endif
+
 
 /* See the forward declaration above the frame section. */
 static bool show_photo(const char *path)
@@ -691,15 +721,17 @@ static int frame_current_second(void)
 
 static bool frame_ensure_fb(void)
 {
+    (void)muse_ui_image_size(&s_panel_w, &s_panel_h);
     if (s_frame_fb != NULL && s_clock_save != NULL) {
         return true;
     }
-    (void)muse_ui_image_size(&s_panel_w, &s_panel_h);
     if (muse_ui_image_bits() != 16) {
         return false;
     }
     size_t fb_bytes = (size_t)s_panel_w * s_panel_h * sizeof(uint16_t);
-    size_t save_bytes = (size_t)s_panel_w * (s_panel_h - CLOCK_BAND_Y0) * sizeof(uint16_t);
+    /* Either hold has the same pixel count; the clock band's area changes.
+     * Reserve a full canvas so turning portrait cannot overrun this buffer. */
+    size_t save_bytes = fb_bytes;
     if (s_frame_fb == NULL) {
         s_frame_fb = heap_caps_malloc(fb_bytes, MALLOC_CAP_SPIRAM);
     }
@@ -1008,6 +1040,7 @@ typedef struct {
     int x0, y0;
     uint16_t *fb;   /* target buffer, fb_w x fb_h pixels */
     int fb_w, fb_h;
+    int rotation, source_w, source_h;
 } fb_dec_ctx_t;
 
 static UINT fb_dec_in(JDEC *jd, BYTE *buf, UINT len)
@@ -1030,8 +1063,9 @@ static UINT fb_dec_out(JDEC *jd, void *bitmap, JRECT *rect)
     const uint8_t *rgb = bitmap;
     for (int dy = 0; dy < h; dy++) {
         for (int dx = 0; dx < w; dx++, rgb += 3) {
-            int x = d->x0 + rect->left + dx;
-            int y = d->y0 + rect->top + dy;
+            int x, y;
+            camera_image_point(rect->left + dx, rect->top + dy, d->source_w, d->source_h, d->rotation, &x, &y);
+            x += d->x0; y += d->y0;
             if (x < 0 || x >= d->fb_w || y < 0 || y >= d->fb_h) {
                 continue;
             }
@@ -1044,22 +1078,25 @@ static UINT fb_dec_out(JDEC *jd, void *bitmap, JRECT *rect)
 
 /* Decode a JPEG held in memory into fb (fb_w x fb_h), shrunk by the
  * decoder's power-of-two scale to fit and centred. */
-static bool fb_decode_mem(const uint8_t *buf, size_t size,
-                          uint16_t *fb, int fb_w, int fb_h)
+static bool fb_decode_rotated(const uint8_t *buf, size_t size,
+                          uint16_t *fb, int fb_w, int fb_h, int rotation)
 {
     bool ok = false;
     void *pool = malloc(JPEG_POOL_BYTES);
     if (pool == NULL) {
         return false;
     }
-    fb_dec_ctx_t d = { .data = buf, .len = size, .fb = fb, .fb_w = fb_w, .fb_h = fb_h };
+    fb_dec_ctx_t d = { .data = buf, .len = size, .fb = fb, .fb_w = fb_w, .fb_h = fb_h, .rotation = rotation };
     JDEC jd = { 0 };
     if (jd_prepare(&jd, fb_dec_in, pool, JPEG_POOL_BYTES, &d) == JDR_OK) {
         uint8_t scale = 0;
-        while (scale < 3 && ((int)(jd.width >> scale) > fb_w || (int)(jd.height >> scale) > fb_h)) {
+        bool transpose = rotation == 90 || rotation == 270;
+        int ow = transpose ? jd.height : jd.width, oh = transpose ? jd.width : jd.height;
+        while (scale < 3 && ((ow >> scale) > fb_w || (oh >> scale) > fb_h)) {
             scale++;
         }
-        int w = (int)(jd.width >> scale), h = (int)(jd.height >> scale);
+        d.source_w = jd.width >> scale; d.source_h = jd.height >> scale;
+        int w = ow >> scale, h = oh >> scale;
         if (w > 0 && h > 0 && w <= fb_w && h <= fb_h) {
             d.x0 = (fb_w - w) / 2;
             d.y0 = (fb_h - h) / 2;
@@ -1068,6 +1105,16 @@ static bool fb_decode_mem(const uint8_t *buf, size_t size,
     }
     free(pool);
     return ok;
+}
+
+static bool fb_decode_mem(const uint8_t *buf, size_t size, uint16_t *fb, int w, int h)
+{ return fb_decode_rotated(buf, size, fb, w, h, 0); }
+
+bool photo_rx_decode_jpeg(const uint8_t *jpeg, size_t len, uint16_t *fb, int w, int h, int rotation)
+{
+    if (!jpeg || !fb || w <= 0 || h <= 0) return false;
+    memset(fb, 0, (size_t)w * h * 2);
+    return fb_decode_rotated(jpeg, len, fb, w, h, rotation);
 }
 
 /* Read a stored photo into PSRAM. The caller frees with
@@ -1108,7 +1155,54 @@ static bool frame_decode_into_fb(const char *path)
     return ok;
 }
 
-#if CONFIG_HOMEHUB_MEDIA_HUB
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+static float photo_level_angle(void)
+{
+    float angle = 0.f;
+    if (!orientation_level(&angle, NULL)) return 0.f;
+    return photo_level_wrap(angle - orientation_rotation(orientation_current()));
+}
+static bool photo_level_prepare(const char *path)
+{
+    if (!frame_decode_into_fb(path)) { photo_level_stop(); return false; }
+    if (!s_level_source) s_level_source = heap_caps_malloc((size_t)s_panel_w*s_panel_h*2, MALLOC_CAP_SPIRAM);
+    if (!s_level_source) return true; /* Keep the decoded photo when PSRAM is busy. */
+    memcpy(s_level_source, s_frame_fb, (size_t)s_panel_w*s_panel_h*2);
+    if (path != s_level_path) snprintf(s_level_path, sizeof(s_level_path), "%s", path);
+    s_level_w = s_panel_w; s_level_h = s_panel_h;
+    s_level_drawn = photo_level_angle();
+    photo_level_rotate(s_level_source, s_frame_fb, s_panel_w, s_panel_h, s_level_drawn);
+    s_level_enabled = true; s_level_tick_ms = now_ms();
+    return true;
+}
+static bool photo_level_tick(void)
+{
+    if (!s_level_enabled || muse_state_asleep() || now_ms()-s_level_tick_ms < 100) return false;
+    s_level_tick_ms = now_ms();
+    muse_mode_t mode = muse_state_mode(NULL);
+    if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) {
+        photo_level_stop(); return false;
+    }
+    int w=s_panel_w,h=s_panel_h; muse_ui_image_size(&w,&h);
+    bool resized = w != s_level_w || h != s_level_h;
+    if (!resized && !muse_ui_image_present()) { photo_level_stop(); return false; }
+    float angle = photo_level_angle();
+    if (!resized && fabsf(photo_level_wrap(angle-s_level_drawn)) < .5f) return false;
+    if (resized) {
+        if (!frame_ensure_fb()) return false;
+        memset(s_frame_fb,0,(size_t)s_panel_w*s_panel_h*2);
+        if (!photo_level_prepare(s_level_path)) return false;
+    } else {
+        photo_level_rotate(s_level_source,s_frame_fb,s_panel_w,s_panel_h,angle);
+        s_level_drawn=angle;
+    }
+    if (s_frame_on && s_frame_view == FRAME_VIEW_SLIDE) { clock_band_save(); frame_draw_clock(); }
+    frame_push(0,s_panel_h);
+    return true;
+}
+#endif
+
+#if CONFIG_HOMEHUB_MEDIA_HUB && !CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
 /* Portrait canvas: the panel turned 90 degrees (panel_h wide,
  * panel_w tall — the same pixel count as the panel framebuffer). A
  * photo is decoded into it in the held orientation, then rotated
@@ -1150,7 +1244,7 @@ static void rot_canvas_to_fb(bool cw)
  * be cleared by the caller when a full-canvas result is wanted. */
 static bool frame_decode_photo(const char *path)
 {
-#if CONFIG_HOMEHUB_MEDIA_HUB
+#if CONFIG_HOMEHUB_MEDIA_HUB && !CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
     orient_t o = orientation_current();
     if (o == ORIENT_PORTRAIT_A || o == ORIENT_PORTRAIT_B) {
         if (!frame_ensure_rot_fb()) {
@@ -1173,6 +1267,8 @@ static bool frame_decode_photo(const char *path)
      * display (this frame included) rotates 180 degrees with the
      * device via muse_ui_set_display_rotation(). */
     return frame_decode_into_fb(path);
+#elif CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    return photo_level_prepare(path);
 #else
     return frame_decode_into_fb(path);
 #endif
@@ -1316,6 +1412,7 @@ static int frame_index_of(uint16_t num)
  * handles the fresh-canvas hide() when entering the frame. */
 static void frame_render(void)
 {
+    if (!frame_ensure_fb()) return;
     memset(s_frame_fb, 0, (size_t)s_panel_w * s_panel_h * sizeof(uint16_t));
     if (s_frame_count > 0) {
         int idx = frame_index_of(s_frame_num);
@@ -1356,6 +1453,8 @@ static int grid_cell_h(void)
  * to go) along the bottom. */
 static void frame_render_grid(void)
 {
+    photo_level_stop();
+    if (!frame_ensure_fb()) return;
     uint16_t bg = fb_px(14, 14, 20);
     uint16_t border = fb_px(80, 80, 100);
     uint16_t lit = fb_px(230, 230, 235);
@@ -1404,6 +1503,7 @@ static void frame_render_grid(void)
 /* One photo opened from the grid: full screen, no clock. */
 static void frame_render_full(void)
 {
+    if (!frame_ensure_fb()) return;
     memset(s_frame_fb, 0, (size_t)s_panel_w * s_panel_h * sizeof(uint16_t));
     if (s_frame_count > 0) {
         if (frame_index_of(s_frame_num) < 0) {
@@ -1458,6 +1558,7 @@ static void frame_enter(void)
 
 static void frame_exit(void)
 {
+    photo_level_stop();
     if (!s_frame_on) {
         return;
     }
@@ -1598,6 +1699,9 @@ static void frame_step(int dir)
  * coordinates as MSG_TAP. */
 static void frame_tick(void)
 {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    (void)photo_level_tick();
+#endif
     if (!s_frame_on) {
 #if CONFIG_HOMEHUB_MEDIA_HUB
         video_tick();   /* the video player runs outside the frame */
@@ -1611,18 +1715,23 @@ static void frame_tick(void)
         return;
     }
 #if CONFIG_HOMEHUB_MEDIA_HUB
+    int panel_w = s_panel_w, panel_h = s_panel_h;
+    (void)muse_ui_image_size(&panel_w, &panel_h);
+    bool resized = panel_w != s_panel_w || panel_h != s_panel_h;
     if (s_frame_view == FRAME_VIEW_TIMER) {
+        if (resized) timer_render();
         timer_tick();
         return;
     }
-    if ((s_frame_view == FRAME_VIEW_SLIDE || s_frame_view == FRAME_VIEW_FULL) &&
-        orientation_generation() != s_orient_gen_drawn) {
+    if (resized || orientation_generation() != s_orient_gen_drawn) {
         /* The hold changed: re-render the photo upright for it.
          * The clock band is landscape-fixed, so the slideshow's
          * clock stays as it is; the photo under it rotates. */
         s_orient_gen_drawn = orientation_generation();
         if (s_frame_view == FRAME_VIEW_SLIDE) {
             frame_render();
+        } else if (s_frame_view == FRAME_VIEW_GRID) {
+            frame_render_grid();
         } else {
             frame_render_full();
         }
@@ -2419,6 +2528,7 @@ static void video_stop(bool hide)
 
 static bool video_start(int num)
 {
+    photo_level_stop();
     if (!frame_ensure_fb()) {
         return false;
     }
@@ -2483,6 +2593,7 @@ static void video_tick(void)
         video_stop(false);   /* end of stream: keep the last frame */
         return;
     }
+    if (!frame_ensure_fb()) return;
     memset(s_frame_fb, 0, (size_t)s_panel_w * s_panel_h * sizeof(uint16_t));
     if (fb_decode_mem(s_vid_frame, len, s_frame_fb, s_panel_w, s_panel_h)) {
         frame_push(0, s_panel_h);
@@ -2582,6 +2693,8 @@ static void timer_settings_save(void)
 
 static void timer_render(void)
 {
+    photo_level_stop();
+    if (!frame_ensure_fb()) return;
     fb_fill_rect(0, 0, s_panel_w - 1, s_panel_h - 1, fb_px(10, 10, 16));
     int remain_s;
     if (s_timer_state == TIMER_RUNNING) {
@@ -2841,6 +2954,8 @@ static void handle_open_folder(void)
     ESP_LOGI(TAG, "photo folder open (%d photos)", s_frame_count);
 }
 
+bool photo_rx_camera_begin(void) { return s_queue && post_msg(MSG_CAMERA_BEGIN, NULL, 0); }
+
 bool photo_rx_show_photo(const char *path)
 {
     if (!path || !s_queue) {
@@ -2920,6 +3035,13 @@ static void rx_task(void *arg)
             video_stop(true);
             break;
 #endif
+        case MSG_CAMERA_BEGIN:
+            photo_level_stop();
+#if CONFIG_HOMEHUB_MEDIA_HUB
+            video_stop(true);
+#endif
+            frame_exit();
+            break;
         case MSG_SHOW_PHOTO:
             if (m->len > 0) {
                 m->data[m->len - 1] = '\0';
@@ -3120,6 +3242,7 @@ void photo_rx_start(void)
     }
     started = true;
 
+    s_sd_dma = heap_caps_malloc(8192, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     s_state_lock = xSemaphoreCreateMutex();
     s_sd_lock = xSemaphoreCreateMutex();
     settings_load();
@@ -3148,9 +3271,20 @@ void photo_rx_start(void)
      * hooks IP_EVENT_STA_GOT_IP and restarts sync on each address
      * gain); it only ever sets the UTC clock, which the frame keeps
      * rendering as JST by its +9h shift, so the two agree. */
-    epaper_clock_start();
+    /* muse_glue_link_ready starts SNTP after Wi-Fi creates the event loop. */
 #if CONFIG_HOMEHUB_WEATHER
     weather_start();
 #endif
     ESP_LOGI(TAG, "photo receive ready (service FFF0)");
+}
+
+bool photo_rx_level_status(float *angle)
+{
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    if (!s_level_enabled) return false;
+    if (angle) *angle = s_level_drawn;
+    return true;
+#else
+    (void)angle; return false;
+#endif
 }
