@@ -51,7 +51,7 @@ static char s_last_path[PATH_CAP], s_video_path[PATH_CAP], s_error[160];
 static char s_names[FILES_MAX][80];
 static int s_name_count, s_pid, s_record_rotation;
 static uint8_t *s_rgb, *s_encoded;
-#define RGB_BYTES (640 * 480 * 3)
+#define RGB_BYTES (640 * 480 * 2)
 #define ENCODED_BYTES (192 * 1024)
 static unsigned s_preview_frames, s_saved_photos, s_saved_videos;
 static uint16_t *s_preview;
@@ -128,7 +128,9 @@ static void stop_recording(void)
     s_recording = false;
     bool overflow = atomic_load(&s_audio_overflow);
     bool ok = drain_audio(false) && !overflow;
-    uint64_t elapsed = esp_timer_get_time() - s_record_at;
+    /* Final SD draining takes time after microphone capture stops. Use
+     * the captured sample duration, not that storage latency, for A/V sync. */
+    uint64_t elapsed = s_avi.audio_bytes ? (uint64_t)s_avi.audio_bytes * 1000000 / (MUSE_AUDIO_RATE * 2) : esp_timer_get_time() - s_record_at;
     if (!camera_avi_finish(&s_avi, elapsed)) ok = false;
     if (!sync_close(s_video)) ok = false;
     if (fclose(s_index)) ok = false;
@@ -236,7 +238,7 @@ static bool upright_jpeg(const camera_fb_t *frame, int rotation, camera_fb_t *re
     *result = *frame;
     if (!rotation) return true;
     jpeg_dec_config_t dc = DEFAULT_JPEG_DEC_CONFIG();
-    dc.rotate = rotation / 90; dc.output_type = JPEG_PIXEL_FORMAT_RGB888;
+    dc.rotate = JPEG_ROTATE_0D; dc.output_type = JPEG_PIXEL_FORMAT_CbYCrY;
     jpeg_dec_handle_t decoder = NULL;
     jpeg_dec_io_t io = {.inbuf = frame->buf, .inbuf_len = frame->len, .outbuf = s_rgb};
     jpeg_dec_header_info_t header;
@@ -251,8 +253,13 @@ static bool upright_jpeg(const camera_fb_t *frame, int rotation, camera_fb_t *re
     result->width = transpose ? frame->height : frame->width;
     result->height = transpose ? frame->width : frame->height;
     jpeg_enc_config_t ec = DEFAULT_JPEG_ENC_CONFIG();
-    ec.width = result->width; ec.height = result->height;
-    ec.src_type = JPEG_PIXEL_FORMAT_RGB888; ec.subsampling = JPEG_SUBSAMPLE_420; ec.quality = 80;
+    /* Packed UYVY -> YUYV; encode directly in YUV with the encoder's
+     * rotation path, avoiding a full RGB conversion and rotated RGB copy. */
+    uint16_t *pairs = (uint16_t *)s_rgb;
+    for (int i=0; i<output_size/2; ++i) pairs[i]=(uint16_t)((pairs[i]>>8)|(pairs[i]<<8));
+    ec.width = frame->width; ec.height = frame->height;
+    ec.src_type = JPEG_PIXEL_FORMAT_YCbYCr; ec.subsampling = JPEG_SUBSAMPLE_420; ec.quality = 80;
+    ec.rotate = rotation / 90;
     jpeg_enc_handle_t encoder = NULL; int encoded = 0;
     ok = jpeg_enc_open(&ec, &encoder) == JPEG_ERR_OK;
     if (ok) ok = jpeg_enc_process(encoder, s_rgb, output_size, s_encoded, ENCODED_BYTES, &encoded) == JPEG_ERR_OK;
@@ -271,6 +278,7 @@ static void frame_tick(void)
         if (frame) esp_camera_fb_return(frame);
         close_camera(false); error("カメラ画像を取得できません。開き直してください"); return;
     }
+    int64_t phase_begin=esp_timer_get_time(), phase_encoded=phase_begin, phase_written=phase_begin;
     int rotation = camera_image_rotation(orientation_rotation(orientation_current()));
     camera_fb_t corrected;
     if (s_photo_request || s_recording) {
@@ -280,11 +288,14 @@ static void frame_tick(void)
             stop_recording(); error("画像の向きを補正できません"); corrected.len = 0;
         }
         s_photo_request = false;
+        phase_encoded=esp_timer_get_time();
     }
     if (s_recording && (!camera_avi_video(&s_avi,corrected.buf,corrected.len) ||
                        !drain_audio(false) || atomic_load(&s_audio_overflow))) {
         stop_recording();
     }
+    phase_written=esp_timer_get_time();
+    if (s_recording && phase_written-phase_begin>300000) ESP_LOGI(TAG,"record frame: JPEG %ld ms, SD+audio %ld ms",(long)((phase_encoded-phase_begin)/1000),(long)((phase_written-phase_encoded)/1000));
     int64_t now=esp_timer_get_time();
     if (now-s_preview_at>=200000) {
         int w,h;

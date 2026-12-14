@@ -19,8 +19,7 @@
 #include "muse_clock_format.h"
 #include "waveshare_clock.h"
 #include "waveshare_camera.h"
-#include "orientation.h"
-#include "photo_rx.h"
+#include "sd_gallery.h"
 extern bool muse_orient_debug(int *, int *, int *, int *);
 #endif
 #include "esp_log.h"
@@ -57,13 +56,6 @@ static void print_status(void)
     cJSON_AddStringToObject(root, "clock_jst", clock_text);
     cJSON_AddNumberToObject(root, "clock_epoch", (double)now);
     cJSON_AddNumberToObject(root, "rtc_epoch", (double)waveshare_clock_rtc_epoch());
-    float applied;
-    if (photo_rx_level_status(&applied)) cJSON_AddNumberToObject(root, "photo_level_applied", applied);
-    float angle; bool reliable;
-    if (orientation_level(&angle, &reliable)) {
-        cJSON_AddNumberToObject(root, "photo_level_degrees", angle);
-        cJSON_AddBoolToObject(root, "photo_level_reliable", reliable);
-    }
     cJSON_AddNumberToObject(root, "volume", muse_settings_volume());
     cJSON_AddBoolToObject(root, "speaker_on", muse_settings_speaker_on());
     int x, y, z, degrees;
@@ -150,6 +142,7 @@ bool settings_console_command(const char *line)
 {
 #if CONFIG_HOMEHUB_WAVESHARE_CAMERA
     if (waveshare_camera_console(line)) return true;
+    if (sd_gallery_console(line)) return true;
 #endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
     if (strncmp(line, "clock_set=", 10) == 0) {

@@ -16,7 +16,6 @@
 
 #include "muse_ui.h"
 #include "muse_camera_ui.h"
-#include "muse_image_state.h"
 #include "muse_clock_format.h"
 #if CONFIG_MUSE_LATEST_REPLY
 #include "muse_latest_reply.h"
@@ -4406,15 +4405,6 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     }
     xSemaphoreGive(s_image_mutex);
     return true;
-}
-
-bool muse_ui_image_present(void)
-{
-    if (!s_ready || !s_image_mutex) return false;
-    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
-    bool present = s_image_buf != NULL;
-    xSemaphoreGive(s_image_mutex);
-    return present;
 }
 
 void muse_ui_image_hide(void)

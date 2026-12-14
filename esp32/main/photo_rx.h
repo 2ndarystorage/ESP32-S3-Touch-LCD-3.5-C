@@ -98,5 +98,5 @@ bool photo_rx_open_photo_folder(void);
 bool photo_rx_camera_begin(void);
 bool photo_rx_decode_jpeg(const uint8_t *jpeg, size_t len, uint16_t *fb, int w, int h, int rotation);
 
-/* Whether a displayed SD photo currently follows continuous gravity leveling. */
-bool photo_rx_level_status(float *angle);
+bool photo_rx_gallery_start(void);
+void photo_rx_gallery_status(int *count,int *interval,int *current,int *portrait);

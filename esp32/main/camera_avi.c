@@ -57,13 +57,16 @@ bool camera_avi_begin(camera_avi_t *a, FILE *file, FILE *index,
     }
     if (!patch(file, hdrl, (uint32_t)(ftell(file) - hdrl - 4))) return false;
     four(file, "LIST"); u32(file, 0); a->movi = ftell(file); four(file, "movi");
-    return !ferror(file);
+    a->position = ftell(file);
+    return a->position >= 0 && !ferror(file);
 }
 
 static bool chunk(camera_avi_t *a, const char *tag, const void *data, uint32_t size, bool video)
 {
     if (!a || a->failed || !data || !size) return false;
-    long start = ftell(a->file);
+    /* picolibc ftell flushes buffered output on this target. Track the
+     * append position so each small audio chunk does not force an SD write. */
+    long start = a->position;
     /* Classic AVI and FAT seek offsets stay below the signed 2 GiB limit. */
     if (start < 0 || (uint64_t)start + size + a->index_bytes + 32 >= 0x7f000000ULL) {
         a->failed = true; return false;
@@ -74,6 +77,7 @@ static bool chunk(camera_avi_t *a, const char *tag, const void *data, uint32_t s
     four(a->index, tag); u32(a->index, video ? 0x10 : 0);
     u32(a->index, (uint32_t)(start - a->movi)); u32(a->index, size);
     if (ferror(a->file) || ferror(a->index)) { a->failed = true; return false; }
+    a->position += 8 + size + (size & 1);
     a->index_bytes += 16;
     if (video) { a->frames++; if (size > a->max_frame) a->max_frame = size; }
     else a->audio_bytes += size;
@@ -88,7 +92,7 @@ bool camera_avi_audio(camera_avi_t *a, const void *pcm, uint32_t bytes)
 bool camera_avi_finish(camera_avi_t *a, uint64_t duration_us)
 {
     if (!a || a->failed || !a->frames || !duration_us) return false;
-    long movi_end = ftell(a->file);
+    long movi_end = a->position;
     if (movi_end < 0 || fflush(a->index) || fseek(a->index, 0, SEEK_SET)) return false;
     four(a->file, "idx1"); u32(a->file, a->index_bytes);
     uint8_t buffer[512];

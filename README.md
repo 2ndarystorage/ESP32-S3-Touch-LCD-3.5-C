@@ -7,7 +7,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.15（`esp32/version.txt`）
+- 現在のバージョン: v1.3.16（`esp32/version.txt`）
 
 ## 主な機能
 
@@ -15,7 +15,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
 - メディアハブ: 音楽再生（MP3）、動画再生（MJPEG＋WAV）、砂時計タイマー、
   ニュース表示／VOICEVOX読み上げ、読書リーダー、翻訳
 - 内蔵カメラのライブ映像、静止画JPEG・マイク音声付きAVI動画の撮影、SD保存、撮影写真のAI送信
-- 加速度センサーによる4方向画面回転（横・縦・逆さ）、SD写真の連続角度補正
+- 加速度センサーによる4方向画面回転（横・縦・逆さ）
 - ステータス四隅表示（日時・バッテリー残量）
 - 省電力: 自動スリープ→ライトスリープ→Deep Sleep（電池駆動時）
 - 定期ニュースつぶやき（毎時0分、7〜22時JST）
@@ -93,7 +93,7 @@ Y軸の符号を修正。以前はこの姿勢を逆さと誤判定し、画面�
 - `>clock_set=<UTC Unix秒>` でUSB時刻合わせ。`>settings_status` の `clock_jst`・`clock_epoch`・`rtc_epoch` で確認できる。
 - SNTPの開始をWi-Fi初期化後へ移し、Wi-Fiで同期できた時刻もRTCへ保存する。
 
-## v1.3.15 カメラ・SD写真・表示調整
+## v1.3.15 カメラ・SD保存・表示調整
 
 - **APPS → カメラ** でライブ映像を表示。「静止画」でJPEG保存、「動画録画」で録画開始、
   「録画停止」でもう一度押してマイク音声付きAVIを保存。「閉じる」でも録画を終了する。
@@ -102,10 +102,6 @@ Y軸の符号を修正。以前はこの姿勢を逆さと誤判定し、画面�
   「保存一覧」で写真を開ける。AVIはSDカードをパソコンに接続して再生できる。
 - カメラの取付方向を補正。通常の横向きで被写体の上が左へ倒れる画像を90度時計回りへ戻す。
   プレビューと保存JPEG／AVIの実画素へ反映。動画の向き・解像度は録画開始時に固定する。
-- **SDカードの写真表示** は、QMI8658の重力方向から細かな角度を求め、画像のみを連続回転する。
-  角度を平滑化し、平置きや強い加速度では直前の角度を維持する。
-  画像を切り取らず収めるため傾きに応じて縮小し、余白を黒で表示。保存ファイル自体は変更しない。
-  ボタン、左上の日付・時刻、写真フレームの時計は連続回転させない。
 - APPSとNEWSのボタン幅を48pxに統一。バージョン表示を左へ移し、バッテリー表示の領域を確保。
 - カメラDMAをPSRAMへ配置。SDはDMA用のバッファで複数セクタをまとめて転送し、録画時の遅延を抑える。
   音声は既存のマイク読み取りから非同期に複製し、音声チャットとのI2S競合を防ぐ。
@@ -114,7 +110,31 @@ Y軸の符号を修正。以前はこの姿勢を逆さと誤判定し、画面�
 
 USB診断: `>camera_open` / `>camera_photo` / `>camera_record` / `>camera_stop` /
 `>camera_close` / `>camera_files` / `>camera_status`。
-`>settings_status` の `photo_level_degrees` は重力から求めた補正角、
-`photo_level_applied` は写真へ実際に適用した画面内の補正角。
 
 詳細は [v1.3.15の修正・検証記録](waveshare-3.5-unified/REVIEW-1.3.15.md) を参照。
+
+## v1.3.16 USB画像転送とホームのスライドショー
+
+- SDの `SDcard/gallery` に表示用JPEGを保存し、ホームで10秒ごとに順番に表示。
+- 横置き・逆さ横置きでは横画像、縦置きでは縦画像のみを選ぶ。向きが変わると一覧を選び直す。
+- ギャラリー設定をNVSへ保存し、次回起動後もホームの写真表示を開始する。
+  日付・時刻は左上に表示し、ギャラリー画像の下部に大きい時計は重ねない。
+- USB転送はサイズ・CRC32検証後に確定。再実行時は一致するファイルを省略し、全画像の読み戻しCRCを確認する。
+  元画像・端末バックアップ・個別の画像ファイルはGitHubに含めない。
+
+```sh
+# Pillow / pyserial が必要。元の画像はそのまま残し、表示用JPEGを作る。
+python3 waveshare-3.5-unified/tools/gallery_usb.py prepare /path/to/images --output .local/gallery
+python3 waveshare-3.5-unified/tools/gallery_usb.py upload --port /dev/cu.usbmodemXXXX --directory .local/gallery
+```
+
+[修正・検証記録](waveshare-3.5-unified/REVIEW-1.3.16.md)。
+
+## OTA更新の現在の状態
+
+この統合版では `CONFIG_HOMEHUB_OTA_ENABLED` を無効にしている。
+通常の更新先 `ota_1` はXiaozhi用で、現在のGadgetバイナリより小さい。
+OTA対応には、未使用領域 `0xBE0000` 以降へ4MBの専用スロットを追加し、
+Gadgetの `ota_0` と追加スロットのみを切り替える更新処理が必要。
+初回はUSBでパーティション表と対応ファームを書き込み、その後Wi-Fiで更新できる構成にする。
+現時点でOTAの有効化やパーティション表の変更は行っていない。

@@ -5,7 +5,7 @@
 
 typedef struct {
     FILE *file, *index;
-    long main_header, video_header, audio_header, movi;
+    long main_header, video_header, audio_header, movi, position;
     uint32_t frames, audio_bytes, index_bytes, max_frame;
     int width, height, audio_rate;
     bool failed;

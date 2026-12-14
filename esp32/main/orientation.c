@@ -34,10 +34,6 @@
 
 #include "orientation.h"
 #include "orientation_math.h"
-#include "photo_level_math.h"
-#include <stdatomic.h>
-static _Atomic float s_level_degrees;
-static atomic_bool s_level_have, s_level_reliable;
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -167,14 +163,6 @@ static void orient_task(void *arg)
         s_last_y = fy;
         s_last_z = fz;
         s_have_sample = true;
-        float level;
-        bool reliable = photo_level_gravity(fx, fy, fz, &level);
-        atomic_store(&s_level_reliable, reliable);
-        if (reliable) {
-            if (atomic_load(&s_level_have)) level = photo_level_filter(atomic_load(&s_level_degrees), level);
-            atomic_store(&s_level_degrees, level);
-            atomic_store(&s_level_have, true);
-        }
         orient_t o = orientation_classify_sensor(fx, fy, fz, s_current);
         if (o == s_current) {
             candidate = o;
@@ -231,13 +219,5 @@ bool muse_orient_debug(int *x, int *y, int *z, int *degrees)
     *y = s_last_y;
     *z = s_last_z;
     *degrees = orientation_rotation(s_current);
-    return true;
-}
-
-bool orientation_level(float *degrees, bool *reliable)
-{
-    if (!atomic_load(&s_level_have)) return false;
-    if (degrees) *degrees = atomic_load(&s_level_degrees);
-    if (reliable) *reliable = atomic_load(&s_level_reliable);
     return true;
 }

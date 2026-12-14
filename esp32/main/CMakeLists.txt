@@ -106,7 +106,7 @@ if(CONFIG_HOMEHUB_XIAO_SENSE_CAMERA)
 endif()
 
 if(CONFIG_HOMEHUB_WAVESHARE_CAMERA)
-    list(APPEND GADGET_SRCS "waveshare_camera.c" "camera_avi.c")
+    list(APPEND GADGET_SRCS "waveshare_camera.c" "camera_avi.c" "sd_gallery.c")
 endif()
 
 if(CONFIG_HOMEHUB_ESP32_CAMERA)
