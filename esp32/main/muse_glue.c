@@ -39,9 +39,10 @@
 #include "host/ble_gatt.h"
 #include "photo_rx.h"
 #include "epaper_clock.h"
+#endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
 #include "waveshare_clock.h"
-#endif
+#include "waveshare_ota.h"
 #endif
 #if CONFIG_HOMEHUB_VOICEVOX
 #include "voicevox.h"
@@ -762,6 +763,7 @@ static void boot_task(void *arg) {
     muse_app_run(muse_board_get());
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
     waveshare_clock_start();
+    waveshare_ota_ui_ready();
 #endif
 #if CONFIG_CAPABILITIES_REGISTRY
     // The battery as a device for apps, now the board is up. Here rather than
@@ -873,6 +875,9 @@ void muse_glue_storage_ready(void) {
 }
 
 void muse_glue_link_ready(void) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    waveshare_ota_start();
+#endif
 #if CONFIG_HOMEHUB_PHOTO_RX
     /* The default event loop and Wi-Fi netif now exist. */
     epaper_clock_start();

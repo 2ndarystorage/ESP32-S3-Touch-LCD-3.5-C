@@ -18,6 +18,7 @@
 #include "muse_settings.h"
 #include "muse_clock_format.h"
 #include "waveshare_clock.h"
+#include "waveshare_ota.h"
 #include "waveshare_camera.h"
 #include "sd_gallery.h"
 extern bool muse_orient_debug(int *, int *, int *, int *);
@@ -140,6 +141,9 @@ static void print_status(void)
 
 bool settings_console_command(const char *line)
 {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    if (waveshare_ota_console(line)) return true;
+#endif
 #if CONFIG_HOMEHUB_WAVESHARE_CAMERA
     if (waveshare_camera_console(line)) return true;
     if (sd_gallery_console(line)) return true;

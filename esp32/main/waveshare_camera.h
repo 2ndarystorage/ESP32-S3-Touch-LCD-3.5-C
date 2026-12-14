@@ -30,3 +30,6 @@ bool waveshare_camera_console(const char *line);
 #ifdef __cplusplus
 }
 #endif
+
+bool waveshare_camera_quiesce(unsigned timeout_ms);
+void waveshare_camera_resume_after_update(void);

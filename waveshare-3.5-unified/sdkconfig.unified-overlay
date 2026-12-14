@@ -3,11 +3,8 @@
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_unified.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
-# Dual-firmware rules (DESIGN.md section 8): neither firmware may run its
-# self-OTA, because each would treat the other's slot as its update target.
-# Gadget OTA is therefore off (overrides devices/sdkconfig.muse) and updates
-# are USB-only. The dual-firmware gate enables the system.switch_to_xiaozhi
-# Link command in main/app.c.
+# Keep generic SDK OTA off: it could select Xiaozhi's ota_1.
+# The dedicated local OTA server only alternates ota_0 and ota_2.
 # CONFIG_HOMEHUB_OTA_ENABLED is not set
 CONFIG_HOMEHUB_DUAL_FIRMWARE_XIAOZHI=y
 # PhotoDongle-compatible BLE photo receive (DESIGN.md section 3.2): the
@@ -45,7 +42,7 @@ CONFIG_MUSE_UI_ORIENT_DEBUG=y
 CONFIG_HOMEHUB_NEWS_MURMUR=y
 # Firmware version shown in settings_status / boot log. Bump per DESIGN.md section.
 CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
-CONFIG_APP_PROJECT_VER="1.3.16"
+CONFIG_APP_PROJECT_VER="1.3.17"
 
 # Keep normal allocations out of the DMA reserve (I2S / Wi-Fi / USB).
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512

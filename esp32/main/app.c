@@ -40,6 +40,9 @@
 #include "esp_system.h"
 #include "esp_attr.h"
 #include "esp_ota_ops.h"
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+#include "waveshare_ota.h"
+#endif
 #include "esp_partition.h"
 #include "esp_efuse.h"
 
@@ -2025,12 +2028,15 @@ static cJSON *wakeword_disable_command(void) {
 
 #if CONFIG_HOMEHUB_DUAL_FIRMWARE_XIAOZHI
 /* Dual-firmware build (waveshare-gadget-media): ota_1 holds an independent
- * Xiaozhi firmware sharing one partition table with this firmware in ota_0.
+ * Xiaozhi firmware sharing one partition table with Gadget in ota_0/ota_2.
  * Point the boot partition at ota_1 and restart into it. Guarded: with no
  * valid image in ota_1 nothing changes, so a missing or corrupt Xiaozhi can
- * never strand the device. Self-OTA stays off in this build
- * (HOMEHUB_OTA_ENABLED), so nothing here can overwrite ota_1 either. */
+ * never strand the device. Generic SDK OTA stays off; the dedicated
+ * Waveshare updater exclusively selects ota_0 or ota_2. */
 static cJSON *switch_to_xiaozhi_command(void) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    if (waveshare_ota_busy()) return command_error("busy", "firmware update in progress");
+#endif
     const esp_partition_t *xiaozhi = esp_partition_find_first(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
     if (!xiaozhi) {
@@ -2747,19 +2753,30 @@ static void on_ws_control_status(const char *status) {
 // startup. Marking the running image valid (a) commits a PENDING_VERIFY image
 // so the bootloader stops trying to revert it, and (b) blesses a normal boot
 // so the running slot becomes a valid rollback target for the *next* OTA.
-// We gate validation on the control WS coming up: an image that can't reach
-// it can't reach Muse at all, so reverting is the way to keep the device
-// working.
+// Waveshare validates the local display heartbeat and OTA server, so an
+// unpaired/offline gallery can update. Other SDK boards keep the control-WS gate.
 static void ota_verify_task(void *arg) {
     (void)arg;
     int64_t deadline = esp_timer_get_time() + OTA_VERIFY_TIMEOUT_US;
     while (esp_timer_get_time() < deadline) {
-        if (noise_ctrl_is_connected()) {
-            if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
-                ESP_LOGI(TAG, "OTA image validated (control WS up)");
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+        bool healthy = waveshare_ota_boot_healthy();
+#else
+        bool healthy = noise_ctrl_is_connected();
+#endif
+        if (healthy) {
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+            bool confirmed = waveshare_ota_confirm_running();
+#else
+            bool confirmed = esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+#endif
+            if (confirmed) {
+                ESP_LOGI(TAG, "OTA image validated (health check passed)");
                 ota_verify_forget();
             } else {
                 ESP_LOGE(TAG, "esp_ota_mark_app_valid_cancel_rollback failed");
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
             }
             stack_monitor_record(NULL);
             vTaskDelete(NULL);
@@ -2768,14 +2785,14 @@ static void ota_verify_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     if (s_ota_pending_verify) {
-        ESP_LOGE(TAG, "OTA verify timed out; rolling back to previous firmware");
+        ESP_LOGE(TAG, "OTA health check timed out; rolling back to previous firmware");
         ota_verify_forget();
         stack_monitor_record(NULL);
         esp_ota_mark_app_invalid_rollback_and_reboot();
         // Only returns when there is no valid partition to revert to.
         ESP_LOGE(TAG, "rollback failed: no valid partition to revert to");
     } else {
-        ESP_LOGW(TAG, "running image not validated (control WS never came up)");
+        ESP_LOGW(TAG, "running image not validated (health check did not complete)");
     }
     stack_monitor_record(NULL);
     vTaskDelete(NULL);

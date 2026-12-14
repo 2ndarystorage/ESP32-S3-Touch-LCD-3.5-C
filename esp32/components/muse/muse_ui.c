@@ -15,6 +15,12 @@
  */
 
 #include "muse_ui.h"
+#include "muse_ui_health.h"
+#include "esp_timer.h"
+#include <stdatomic.h>
+static atomic_uint s_ui_frame_count, s_ui_last_frame_ms;
+uint32_t muse_ui_frame_count(void) { return atomic_load(&s_ui_frame_count); }
+uint32_t muse_ui_frame_age_ms(void) { return (uint32_t)(esp_timer_get_time()/1000)-atomic_load(&s_ui_last_frame_ms); }
 #include "muse_camera_ui.h"
 #include "muse_clock_format.h"
 #if CONFIG_MUSE_LATEST_REPLY
@@ -4043,6 +4049,8 @@ static void display_rotation_sync(void)
 
 static void frame_tick(lv_timer_t *timer)
 {
+    atomic_fetch_add(&s_ui_frame_count, 1);
+    atomic_store(&s_ui_last_frame_ms, (uint32_t)(esp_timer_get_time()/1000));
 #if LV_USE_SNAPSHOT
     if (s_bench_page >= 0) {
         bool settings = s_bench_page != 0;

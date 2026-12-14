@@ -7,7 +7,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.16（`esp32/version.txt`）
+- 現在のバージョン: v1.3.17（`esp32/version.txt`）
 
 ## 主な機能
 
@@ -20,7 +20,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
 - 省電力: 自動スリープ→ライトスリープ→Deep Sleep（電池駆動時）
 - 定期ニュースつぶやき（毎時0分、7〜22時JST）
 - Wi-Fi複数AP（最大8件をNVS保持、近くの保存済みAPへ自動接続）
-- デュアルファーム: ota_0=Gadget / ota_1=Xiaozhi（切替対応）
+- GadgetのOTA更新（ota_0／ota_2）とXiaozhi（ota_1）への切替
 
 ## 構成
 
@@ -42,7 +42,8 @@ python3 waveshare-3.5-unified/tools/build_firmware.py \
   --sdk-root /path/to/muse-gadget-mosaico
 ```
 
-出力は `.local/firmware/muse-gadget.bin`。署名用の開発鍵は作業用ディレクトリ内で生成する。
+出力は `.local/firmware/muse-gadget.bin` と `partition-table.bin`。
+署名用の開発鍵は `.local/signing/dev_signing_key.pem` に生成・保持し、以後のビルドでも再利用する。
 既存の開発鍵を使う場合は `--signing-key /path/to/dev_signing_key.pem` を指定できる。
 Secure Boot・eFuseの変更は行わない。SDKトークンは既存のNVS設定を使用できる。
 
@@ -130,11 +131,15 @@ python3 waveshare-3.5-unified/tools/gallery_usb.py upload --port /dev/cu.usbmode
 
 [修正・検証記録](waveshare-3.5-unified/REVIEW-1.3.16.md)。
 
-## OTA更新の現在の状態
+## v1.3.17 OTA更新
 
-この統合版では `CONFIG_HOMEHUB_OTA_ENABLED` を無効にしている。
-通常の更新先 `ota_1` はXiaozhi用で、現在のGadgetバイナリより小さい。
-OTA対応には、未使用領域 `0xBE0000` 以降へ4MBの専用スロットを追加し、
-Gadgetの `ota_0` と追加スロットのみを切り替える更新処理が必要。
-初回はUSBでパーティション表と対応ファームを書き込み、その後Wi-Fiで更新できる構成にする。
-現時点でOTAの有効化やパーティション表の変更は行っていない。
+同じWi-Fiから `http://本体IP:8080/` を開き、OTAキー・対象MAC・`.bin` を指定して更新できる。
+USBによる初回導入後は、ブラウザーまたはPythonツールから更新する。
+
+- 更新先はGadgetの `ota_0`（4MB）／`ota_2`（4MB）のみ。Xiaozhiの `ota_1` へ書き込まない。
+- 対象MAC、機種マーカー、サイズ、SHA-256、ESP-IDFのイメージ検証を行ってから起動先を切り替える。
+- 更新後は画面タスクと更新サーバーの動作を30秒以上確認して確定。起動に失敗した場合はロールバックする。
+- SDKの汎用OTAは無効のままにし、この機種専用の更新処理を使う。
+
+初回導入・OTAキー設定・更新コマンドは [OTA手順](waveshare-3.5-unified/OTA.md) を参照。
+ソフトウェアのビルドとホストテストを実施。v1.3.17の実機導入・無線更新は未確認。

@@ -139,7 +139,8 @@ if(CONFIG_MUSE_ENABLED)
 endif()
 
 if(CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35)
-    list(APPEND GADGET_SRCS "waveshare_clock.c")
+    list(APPEND GADGET_SRCS "waveshare_clock.c" "waveshare_ota.c")
+    list(APPEND GADGET_EMBED_TXT "waveshare_ota.html" "waveshare_ota_web.js")
 endif()
 
 if(CONFIG_HOMEHUB_VOICEVOX)
@@ -236,6 +237,7 @@ idf_component_register(
     SRCS ${GADGET_SRCS}
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "../avatar"
+    EMBED_TXTFILES ${GADGET_EMBED_TXT}
     REQUIRES ${GADGET_REQUIRES}
 )
 

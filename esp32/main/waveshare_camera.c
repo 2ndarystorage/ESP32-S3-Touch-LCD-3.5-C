@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "mbedtls/base64.h"
@@ -41,9 +42,11 @@ static const char *TAG = "waveshare_camera";
 #define FILES_MAX 24
 #define AUDIO_BUFFER_BYTES (256 * 1024)
 typedef enum { CAM_OPEN, CAM_PHOTO, CAM_RECORD, CAM_STOP, CAM_CLOSE, CAM_FILES,
-               CAM_ITEM, CAM_STATUS, CAM_EXPORT, CAM_MSG_AI_SEND } cam_msg_type_t;
+               CAM_ITEM, CAM_STATUS, CAM_EXPORT, CAM_QUIESCE, CAM_MSG_AI_SEND } cam_msg_type_t;
 typedef struct { cam_msg_type_t type; int index; char text[AI_TEXT_MAX]; } cam_msg_t;
 static QueueHandle_t s_queue;
+static SemaphoreHandle_t s_quiesced;
+static atomic_bool s_update_block;
 static bool s_active, s_recording, s_photo_request;
 static uint8_t *s_last_jpeg;
 static size_t s_last_len;
@@ -172,6 +175,7 @@ static void start_recording(void)
 }
 static bool open_camera(void)
 {
+    if (atomic_load(&s_update_block)) return false;
     if (s_active) return true;
     muse_ui_photo_ai_set_callback(NULL);
     muse_ui_media_close(); photo_rx_camera_begin(); muse_state_set_asleep(false);
@@ -449,6 +453,7 @@ static void camera_task(void *arg)
                 case CAM_RECORD: if(open_camera()) start_recording(); break;
                 case CAM_STOP: stop_recording(); break;
                 case CAM_CLOSE: close_camera(true); break;
+                case CAM_QUIESCE: close_camera(false); xSemaphoreGive(s_quiesced); break;
                 case CAM_FILES: show_files(); break;
                 case CAM_ITEM:
                     if(msg.index>=0 && msg.index<s_name_count) {
@@ -469,6 +474,7 @@ static void camera_task(void *arg)
 void waveshare_camera_start(void)
 {
     if(s_queue) return;
+    s_quiesced=xSemaphoreCreateBinary();
     s_video_buffer=heap_caps_malloc(8192,MALLOC_CAP_SPIRAM);
     s_index_buffer=heap_caps_malloc(2048,MALLOC_CAP_SPIRAM);
     uint8_t *pcm=heap_caps_malloc(AUDIO_BUFFER_BYTES+1,MALLOC_CAP_SPIRAM);
@@ -482,3 +488,15 @@ void waveshare_camera_start(void)
     muse_ui_camera_callback(camera_action);
     ESP_LOGI(TAG,"camera controls registered; saves to SDcard");
 }
+
+bool waveshare_camera_quiesce(unsigned timeout_ms)
+{
+    atomic_store(&s_update_block,true);
+    if (!s_queue) return true;
+    if (!s_quiesced) return false;
+    while (xSemaphoreTake(s_quiesced,0)==pdTRUE) {}
+    cam_msg_t msg={.type=CAM_QUIESCE};
+    return xQueueSend(s_queue,&msg,pdMS_TO_TICKS(100))==pdTRUE &&
+           xSemaphoreTake(s_quiesced,pdMS_TO_TICKS(timeout_ms))==pdTRUE;
+}
+void waveshare_camera_resume_after_update(void) { atomic_store(&s_update_block,false); }
