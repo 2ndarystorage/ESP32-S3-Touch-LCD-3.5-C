@@ -32,15 +32,19 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "stack_monitor.h"
+#include "wifi_mgr.h"
 
 static const char *TAG = "weather";
 
@@ -51,6 +55,8 @@ static const char *TAG = "weather";
     "&forecast_days=2&timezone=Asia%%2FTokyo"
 #define WEATHER_STALE_US (30LL * 60 * 1000 * 1000)
 #define WEATHER_WAKE_MS (5 * 60 * 1000)
+#define WEATHER_RESPONSE_BYTES 4096
+#define WEATHER_STACK_BYTES (12 * 1024)
 
 typedef struct {
     bool ok;
@@ -96,10 +102,18 @@ static int json_int_at(const cJSON *arr, int idx)
 
 static bool fetch_once(void)
 {
+    /* A missing network is routine at first boot, not an HTTP/TLS request. */
+    if (!wifi_mgr_is_connected()) {
+        ESP_LOGI(TAG, "refresh skipped: Wi-Fi offline");
+        return false;
+    }
     char url[320];
     snprintf(url, sizeof(url), WEATHER_URL_FMT,
              CONFIG_HOMEHUB_WEATHER_LAT, CONFIG_HOMEHUB_WEATHER_LON);
-    char buf[4096];
+    /* Keep the response off the TLS worker's stack. The old 4 KB local
+     * array left only ~2 KB for HTTP/TLS and its failure logging. */
+    char *buf = heap_caps_malloc(WEATHER_RESPONSE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return false;
     size_t have = 0;
     bool ok = false;
 
@@ -111,25 +125,27 @@ static bool fetch_once(void)
         .buffer_size = 2048,
     };
     esp_http_client_handle_t http = esp_http_client_init(&cfg);
-    if (!http) return false;
-    if (esp_http_client_open(http, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(http);
-        int n;
-        while (have < sizeof(buf) - 1 &&
+    if (!http) { free(buf); return false; }
+    if (esp_http_client_open(http, 0) == ESP_OK &&
+        esp_http_client_fetch_headers(http) >= 0) {
+        int n = 0;
+        while (have < WEATHER_RESPONSE_BYTES - 1 &&
                (n = esp_http_client_read(http, buf + have,
-                                         sizeof(buf) - 1 - have)) > 0) {
+                                         WEATHER_RESPONSE_BYTES - 1 - have)) > 0) {
             have += (size_t)n;
         }
-        ok = esp_http_client_get_status_code(http) == 200 && have > 0;
+        ok = esp_http_client_get_status_code(http) == 200 && have > 0 && n == 0;
     }
     esp_http_client_cleanup(http);
     if (!ok) {
         ESP_LOGW(TAG, "fetch failed");
+        free(buf);
         return false;
     }
     buf[have] = '\0';
 
-    cJSON *root = cJSON_Parse(buf);
+    cJSON *root = cJSON_ParseWithOpts(buf, NULL, true);
+    free(buf);
     if (!root) return false;
     const cJSON *cur = cJSON_GetObjectItemCaseSensitive(root, "current");
     const cJSON *daily = cJSON_GetObjectItemCaseSensitive(root, "daily");
@@ -171,6 +187,7 @@ static void weather_task(void *arg)
                      esp_timer_get_time() - s_data.fetched_us > WEATHER_STALE_US;
         if ((n > 0 || stale) && stale) {
             fetch_once();
+            stack_monitor_record(NULL);
         }
     }
 }
@@ -178,7 +195,8 @@ static void weather_task(void *arg)
 void weather_start(void)
 {
     if (s_task) return;
-    if (xTaskCreate(weather_task, "weather", 6144, NULL, 3, &s_task) != pdPASS) {
+    if (xTaskCreateWithCaps(weather_task, "weather", WEATHER_STACK_BYTES, NULL, 3,
+                            &s_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "task create failed");
         s_task = NULL;
     }

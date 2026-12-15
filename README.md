@@ -7,7 +7,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.18（`esp32/version.txt`）
+- 現在のバージョン: v1.3.20（`esp32/version.txt`）
 
 ## 主な機能
 
@@ -142,7 +142,8 @@ USBによる初回導入後は、ブラウザーまたはPythonツールから�
 - SDKの汎用OTAは無効のままにし、この機種専用の更新処理を使う。
 
 初回導入・OTAキー設定・更新コマンドは [OTA手順](waveshare-3.5-unified/OTA.md) を参照。
-ソフトウェアのビルドとホストテストを実施。OTA対応版の実機導入・無線更新は未確認。
+v1.3.20でUSB初回導入とWi-Fi経由の更新を実機確認済み。
+更新先 `ota_2` からの起動、ELFハッシュ一致、30秒後の起動確定まで確認した。
 
 ## v1.3.18 放置時の診断
 
@@ -156,3 +157,16 @@ python3 waveshare-3.5-unified/tools/diagnose_usb.py /dev/cu.usbmodemXXXX \
 
 このコマンドはリセットや会話開始を行わない。再起動と画面の自動スリープはログで区別する。
 確認状況と音声会話の確認手順は [診断記録](waveshare-3.5-unified/REVIEW-1.3.18.md) を参照。
+
+## v1.3.20 再起動・Wi-Fi・音声会話
+
+- 起動5分後の天気取得で起きるスタックオーバーフローを修正。受信バッファをヒープへ移し、
+  PSRAM上の12KBスタックを使う。未接続時はHTTP/TLSへ進まず、取得失敗時は前の天気を保持。
+- OTAの状態取得・書き込み・検証は内部RAMの専用タスクで実行。
+  PSRAM上のUSB／HTTPタスクからフラッシュMMUを変更して起きる再起動を修正。
+- 選択したAPのスキャン結果がWPAの場合、そのAPの認証方式に合わせる。
+  方式不明・WPA2以降のパスワード付きAPはWPA2以上を使う。
+- Museの音声会話を有効化。Museのペアリング後、TALKを押して話し、離して音声返信を聞く。
+  Soundの「Voice notes」を有効にした場合は従来の音声ノート経路を使う。
+
+[実機ログ・検証記録](waveshare-3.5-unified/REVIEW-1.3.20.md)。

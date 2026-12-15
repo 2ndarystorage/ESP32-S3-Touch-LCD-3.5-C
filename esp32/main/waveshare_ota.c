@@ -20,6 +20,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "mbedtls/platform_util.h"
 #include "psa/crypto.h"
 #include "muse_state.h"
@@ -32,6 +33,7 @@
 #include "waveshare_camera.h"
 #endif
 #include "wifi_mgr.h"
+#include "stack_monitor.h"
 
 #define OTA_PORT 8080
 #define OTA_CHUNK 8192
@@ -48,6 +50,92 @@ static uint32_t s_ui_start_frame;
 static esp_timer_handle_t s_reboot_timer;
 extern const unsigned char ota_page_start[] asm("_binary_waveshare_ota_html_start");
 extern const unsigned char ota_js_start[] asm("_binary_waveshare_ota_web_js_start");
+
+/* esp_ota_get_state_partition and image validation change the flash MMU,
+ * which freezes both caches even with PSRAM XIP enabled. The HTTP and USB
+ * tasks use PSRAM stacks, so every OTA API runs on this internal-RAM stack. */
+typedef enum { FLASH_STATE, FLASH_SELECT, FLASH_VALID, FLASH_BEGIN,
+               FLASH_WRITE, FLASH_END, FLASH_ABORT } flash_op_t;
+typedef struct {
+    flash_op_t op;
+    const esp_partition_t *partition;
+    const void *data;
+    size_t size;
+    esp_ota_handle_t handle;
+    esp_ota_img_states_t state;
+    esp_err_t result;
+} flash_job_t;
+static void flash_perform(flash_job_t *job)
+{
+    switch (job->op) {
+    case FLASH_STATE: job->result=esp_ota_get_state_partition(job->partition,&job->state); break;
+    case FLASH_SELECT: job->result=esp_ota_set_boot_partition(job->partition); break;
+    case FLASH_VALID: job->result=esp_ota_mark_app_valid_cancel_rollback(); break;
+    case FLASH_BEGIN: job->result=esp_ota_begin(job->partition,job->size,&job->handle); break;
+    case FLASH_WRITE: job->result=esp_ota_write(job->handle,job->data,job->size); break;
+    case FLASH_END: job->result=esp_ota_end(job->handle); break;
+    case FLASH_ABORT: job->result=esp_ota_abort(job->handle); break;
+    }
+}
+#ifdef ESP_PLATFORM
+static SemaphoreHandle_t s_flash_lock, s_flash_done;
+static TaskHandle_t s_flash_task;
+static flash_job_t s_flash_job;
+static void flash_task(void *arg)
+{
+    (void)arg;
+    stack_monitor_t monitor=STACK_MONITOR_INIT;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        flash_job_t job=s_flash_job;
+        flash_perform(&job);
+        s_flash_job=job;
+        stack_monitor_record(&monitor);
+        xSemaphoreGive(s_flash_done);
+    }
+}
+#endif
+static esp_err_t flash_call(flash_job_t *job)
+{
+#ifdef ESP_PLATFORM
+    if (!s_flash_lock || !s_flash_done) return ESP_ERR_NO_MEM;
+    xSemaphoreTake(s_flash_lock,portMAX_DELAY);
+    if (!s_flash_task && xTaskCreateWithCaps(flash_task,"ota_flash",6144,NULL,4,
+                            &s_flash_task,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS) {
+        xSemaphoreGive(s_flash_lock);
+        return ESP_ERR_NO_MEM;
+    }
+    s_flash_job=*job;
+    xTaskNotifyGive(s_flash_task);
+    xSemaphoreTake(s_flash_done,portMAX_DELAY);
+    *job=s_flash_job;
+    xSemaphoreGive(s_flash_lock);
+#else
+    /* Host transaction tests call the same operations against fake flash. */
+    flash_perform(job);
+#endif
+    return job->result;
+}
+static esp_err_t ota_state(const esp_partition_t *partition,esp_ota_img_states_t *state)
+{
+    flash_job_t job={.op=FLASH_STATE,.partition=partition,.state=ESP_OTA_IMG_UNDEFINED};
+    esp_err_t err=flash_call(&job); *state=job.state; return err;
+}
+static esp_err_t ota_select(const esp_partition_t *partition)
+{ flash_job_t job={.op=FLASH_SELECT,.partition=partition}; return flash_call(&job); }
+static esp_err_t ota_valid(void)
+{ flash_job_t job={.op=FLASH_VALID}; return flash_call(&job); }
+static esp_err_t ota_begin(const esp_partition_t *partition,size_t size,esp_ota_handle_t *handle)
+{
+    flash_job_t job={.op=FLASH_BEGIN,.partition=partition,.size=size};
+    esp_err_t err=flash_call(&job); *handle=job.handle; return err;
+}
+static esp_err_t ota_write(esp_ota_handle_t handle,const void *data,size_t size)
+{ flash_job_t job={.op=FLASH_WRITE,.handle=handle,.data=data,.size=size}; return flash_call(&job); }
+static esp_err_t ota_end(esp_ota_handle_t handle)
+{ flash_job_t job={.op=FLASH_END,.handle=handle}; return flash_call(&job); }
+static void ota_abort(esp_ota_handle_t handle)
+{ flash_job_t job={.op=FLASH_ABORT,.handle=handle}; (void)flash_call(&job); }
 
 static bool layout_ready(void)
 {
@@ -110,10 +198,10 @@ bool waveshare_ota_confirm_running(void)
     esp_ota_img_states_t state;
     /* A fresh USB migration has erased OTA data and boots the first slot.
      * Establish its valid entry only after the same local health check. */
-    if (esp_ota_get_state_partition(running,&state)!=ESP_OK || state==ESP_OTA_IMG_UNDEFINED) {
-        if (esp_ota_set_boot_partition(running)!=ESP_OK) return false;
+    if (ota_state(running,&state)!=ESP_OK || state==ESP_OTA_IMG_UNDEFINED) {
+        if (ota_select(running)!=ESP_OK) return false;
     }
-    return esp_ota_mark_app_valid_cancel_rollback()==ESP_OK;
+    return ota_valid()==ESP_OK;
 }
 static cJSON *status_json(void)
 {
@@ -122,7 +210,7 @@ static cJSON *status_json(void)
     const esp_app_desc_t *app=esp_app_get_description();
     const esp_partition_t *running=esp_ota_get_running_partition(), *target=update_partition();
     esp_ota_img_states_t state=ESP_OTA_IMG_UNDEFINED;
-    if (running) esp_ota_get_state_partition(running,&state);
+    if (running) ota_state(running,&state);
     char token[65]; token_copy(token);
     cJSON_AddStringToObject(root,"model",WS35_OTA_MODEL);
     cJSON_AddStringToObject(root,"mac",s_mac);
@@ -240,22 +328,22 @@ static esp_err_t upload_post(httpd_req_t *req)
     muse_state_set_caption("ソフトを更新しています…");
     const esp_partition_t *running=esp_ota_get_running_partition();
     esp_ota_img_states_t state;
-    if (esp_ota_get_state_partition(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY) {
+    if (ota_state(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY) {
         failure="boot_check_pending"; goto done;
     }
     /* A valid entry for the current Gadget is the rollback target; never ota_1. */
-    if (esp_ota_get_state_partition(running,&state)!=ESP_OK || state!=ESP_OTA_IMG_VALID) {
-        if (esp_ota_set_boot_partition(running)!=ESP_OK || esp_ota_mark_app_valid_cancel_rollback()!=ESP_OK) {
+    if (ota_state(running,&state)!=ESP_OK || state!=ESP_OTA_IMG_VALID) {
+        if (ota_select(running)!=ESP_OK || ota_valid()!=ESP_OK) {
             failure="rollback_target"; goto done;
         }
     }
-    if (esp_ota_begin(target,req->content_len,&handle)!=ESP_OK) { failure="flash_begin"; goto done; }
+    if (ota_begin(target,req->content_len,&handle)!=ESP_OK) { failure="flash_begin"; goto done; }
     if (psa_hash_setup(&sha,PSA_ALG_SHA_256)!=PSA_SUCCESS) { failure="sha256"; goto done; }
     size_t matched=0; bool board_found=false;
     size_t received=(size_t)first; int n=first;
     int64_t started=esp_timer_get_time();
     for (;;) {
-        if (psa_hash_update(&sha,buffer,n)!=PSA_SUCCESS || esp_ota_write(handle,buffer,n)!=ESP_OK) {
+        if (psa_hash_update(&sha,buffer,n)!=PSA_SUCCESS || ota_write(handle,buffer,n)!=ESP_OK) {
             failure="flash_write"; goto done;
         }
         if (!board_found) board_found=ws35_ota_marker_feed(&matched,buffer,n);
@@ -272,9 +360,9 @@ static esp_err_t upload_post(httpd_req_t *req)
         failure="checksum"; goto done;
     }
     if (!board_found) { failure="wrong_board"; goto done; }
-    esp_err_t validated=esp_ota_end(handle); handle=0;
+    esp_err_t validated=ota_end(handle); handle=0;
     if (validated!=ESP_OK) { failure="signature_or_image"; goto done; }
-    if (esp_ota_set_boot_partition(target)!=ESP_OK) { failure="boot_partition"; goto done; }
+    if (ota_select(target)!=ESP_OK) { failure="boot_partition"; goto done; }
     ESP_LOGI(TAG,"validated update for %s into %s (%u bytes)",s_mac,target->label,(unsigned)received);
     httpd_resp_set_type(req,"application/json");
     result=httpd_resp_sendstr(req,"{\"ok\":true,\"restarting\":true}");
@@ -283,7 +371,7 @@ static esp_err_t upload_post(httpd_req_t *req)
     psa_hash_abort(&sha); heap_caps_free(buffer);
     return result;
 done:
-    if (handle) esp_ota_abort(handle);
+    if (handle) ota_abort(handle);
     psa_hash_abort(&sha); heap_caps_free(buffer);
 #if CONFIG_HOMEHUB_WAVESHARE_CAMERA
     waveshare_camera_resume_after_update();
@@ -300,6 +388,11 @@ void waveshare_ota_start(void)
     if (psa_crypto_init()!=PSA_SUCCESS) return;
     if (!s_token_lock) s_token_lock=xSemaphoreCreateMutex();
     if (!s_token_lock) return;
+#ifdef ESP_PLATFORM
+    if (!s_flash_lock) s_flash_lock=xSemaphoreCreateMutex();
+    if (!s_flash_done) s_flash_done=xSemaphoreCreateBinary();
+    if (!s_flash_lock || !s_flash_done) return;
+#endif
     uint8_t mac[6]; esp_read_mac(mac,ESP_MAC_WIFI_STA);
     snprintf(s_mac,sizeof(s_mac),"%02X:%02X:%02X:%02X:%02X:%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
     xSemaphoreTake(s_token_lock,portMAX_DELAY);

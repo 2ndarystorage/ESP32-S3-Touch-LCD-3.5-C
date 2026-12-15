@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class OtaServerTests(unittest.TestCase):
  def test_failures_preserve_boot_target_and_only_gadget_slots_are_written(self):
-  fake_headers=['sdkconfig.h','cJSON.h','config_store.h','esp_app_desc.h','esp_heap_caps.h','esp_http_server.h','esp_log.h','esp_mac.h','esp_netif.h','esp_ota_ops.h','esp_system.h','esp_timer.h','freertos/FreeRTOS.h','freertos/semphr.h','mbedtls/platform_util.h','psa/crypto.h','muse_state.h','muse_ui.h','muse_ui_health.h','wifi_mgr.h']
+  fake_headers=['sdkconfig.h','cJSON.h','config_store.h','esp_app_desc.h','esp_heap_caps.h','esp_http_server.h','esp_log.h','esp_mac.h','esp_netif.h','esp_ota_ops.h','esp_system.h','esp_timer.h','freertos/FreeRTOS.h','freertos/semphr.h','freertos/task.h','mbedtls/platform_util.h','psa/crypto.h','muse_state.h','muse_ui.h','muse_ui_health.h','wifi_mgr.h','stack_monitor.h']
   with tempfile.TemporaryDirectory() as directory:
    folder=Path(directory)
    for name in fake_headers:
