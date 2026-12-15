@@ -15,8 +15,11 @@
 #include "esp_heap_caps.h"
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
 #include "muse_voice.h"
+#include "muse_chat.h"
 #include "muse_settings.h"
 #include "muse_clock_format.h"
+#include "muse_state.h"
+#include "muse_ui_health.h"
 #include "waveshare_clock.h"
 #include "waveshare_ota.h"
 #include "waveshare_camera.h"
@@ -26,6 +29,8 @@ extern bool muse_orient_debug(int *, int *, int *, int *);
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -51,6 +56,28 @@ static void print_status(void)
     cJSON_AddNumberToObject(root, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(root, "dma_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
+    cJSON_AddNumberToObject(root, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(root, "reset_reason", esp_reset_reason());
+    cJSON_AddNumberToObject(root, "wakeup_cause", esp_sleep_get_wakeup_cause());
+    cJSON_AddNumberToObject(root, "internal_min", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddBoolToObject(root, "asleep", muse_state_asleep());
+    cJSON_AddBoolToObject(root, "on_battery", muse_state_on_battery());
+    muse_power_t power = muse_state_power();
+    cJSON_AddBoolToObject(root, "usb_power", power.usb);
+    cJSON_AddBoolToObject(root, "charging", power.charging);
+    cJSON_AddNumberToObject(root, "ui_frames", muse_ui_frame_count());
+    cJSON_AddNumberToObject(root, "ui_frame_age_ms", muse_ui_frame_age_ms());
+    muse_hatch_status_t chat;
+    muse_hatch_status(&chat);
+    cJSON_AddStringToObject(root, "chat_state", muse_hatch_state_name(chat.state));
+    cJSON_AddStringToObject(root, "chat_detail", chat.detail);
+    cJSON_AddBoolToObject(root, "chat_ready", muse_hatch_ready());
+    cJSON_AddBoolToObject(root, "voice_notes", muse_settings_voice_notes());
+#if CONFIG_MUSE_REALTIME_VOICE
+    cJSON_AddBoolToObject(root, "realtime_voice", true);
+#else
+    cJSON_AddBoolToObject(root, "realtime_voice", false);
+#endif
     int64_t now = (int64_t)time(NULL);
     char clock_text[48];
     muse_clock_format(now, clock_text, sizeof(clock_text));

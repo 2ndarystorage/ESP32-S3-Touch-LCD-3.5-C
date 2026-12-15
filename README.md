@@ -7,7 +7,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.17（`esp32/version.txt`）
+- 現在のバージョン: v1.3.18（`esp32/version.txt`）
 
 ## 主な機能
 
@@ -142,4 +142,17 @@ USBによる初回導入後は、ブラウザーまたはPythonツールから�
 - SDKの汎用OTAは無効のままにし、この機種専用の更新処理を使う。
 
 初回導入・OTAキー設定・更新コマンドは [OTA手順](waveshare-3.5-unified/OTA.md) を参照。
-ソフトウェアのビルドとホストテストを実施。v1.3.17の実機導入・無線更新は未確認。
+ソフトウェアのビルドとホストテストを実施。OTA対応版の実機導入・無線更新は未確認。
+
+## v1.3.18 放置時の診断
+
+`>settings_status` に稼働時間、リセット理由、起床原因、電源状態、画面更新、チャット接続状態を追加。
+USBログは時刻を付け、切断後も自動で接続し直して保存できる。
+
+```sh
+python3 waveshare-3.5-unified/tools/diagnose_usb.py /dev/cu.usbmodemXXXX \
+  --seconds 1800 --follow --timestamp --poll 60 > .local/logs/idle.log 2>&1
+```
+
+このコマンドはリセットや会話開始を行わない。再起動と画面の自動スリープはログで区別する。
+確認状況と音声会話の確認手順は [診断記録](waveshare-3.5-unified/REVIEW-1.3.18.md) を参照。
