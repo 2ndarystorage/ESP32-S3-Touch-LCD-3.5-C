@@ -114,6 +114,17 @@ typedef struct {
 
 static QueueHandle_t s_queue;
 
+bool news_view_speak_headlines(void)
+{
+#if CONFIG_HOMEHUB_MEDIA_HUB
+    if (!s_queue) return false;
+    news_msg_t msg = { .event = NEWS_EV_MURMUR, .index = -1 };
+    return xQueueSend(s_queue, &msg, 0) == pdTRUE;
+#else
+    return false;
+#endif
+}
+
 typedef enum {
     VIEW_CATS,
     VIEW_ITEMS,

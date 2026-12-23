@@ -24,6 +24,7 @@
  */
 
 #include "voicevox.h"
+#include "voicevox_policy.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,9 +78,8 @@ static bool vv_base_url(char *out, size_t size) {
 static int vv_default_speaker(void) {
     char buf[16];
     if (config_get_str(VV_SPEAKER_KEY, buf, sizeof(buf)) && buf[0]) {
-        char *end;
-        long v = strtol(buf, &end, 10);
-        if (end != buf && v >= 0 && v <= 9999) return (int)v;
+        int value;
+        if (voicevox_speaker_parse(buf, &value)) return value;
     }
     return CONFIG_HOMEHUB_VOICEVOX_DEFAULT_SPEAKER;
 }
@@ -254,16 +254,16 @@ static bool wav_parse(const uint8_t *buf, size_t len, wav_t *out) {
 /* Resample to muse_audio's 16 kHz mono (linear interpolation, stereo
  * downmixed first) and write it out a chunk at a time, yielding the
  * speaker as soon as a conversation starts. */
-static void wav_play(const wav_t *w) {
+static bool wav_play(const wav_t *w) {
     const int16_t *src = (const int16_t *)w->pcm;
     size_t src_frames = w->pcm_bytes / (sizeof(int16_t) * w->channels);
     size_t out_frames = (size_t)((uint64_t)src_frames * MUSE_AUDIO_RATE / w->rate);
-    if (!out_frames) return;
+    if (!out_frames) return false;
     int16_t *out = heap_caps_malloc(out_frames * sizeof(int16_t),
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!out) {
         ESP_LOGW(TAG, "no memory to resample %u frames", (unsigned)src_frames);
-        return;
+        return false;
     }
     for (size_t i = 0; i < out_frames; i++) {
         /* Source position in 16.16 fixed point. */
@@ -281,7 +281,8 @@ static void wav_play(const wav_t *w) {
         b /= (int32_t)w->channels;
         out[i] = (int16_t)(a + (int32_t)((b - a) * (int32_t)frac / 65536));
     }
-    for (size_t off = 0; off < out_frames;) {
+    size_t off = 0;
+    for (; off < out_frames;) {
         if (conversation_active()) {
             ESP_LOGI(TAG, "playback interrupted by a conversation");
             break;
@@ -295,6 +296,9 @@ static void wav_play(const wav_t *w) {
         off += n;
     }
     free(out);
+    ESP_LOGI(TAG, "played %u/%u PCM frames at %d Hz", (unsigned)off,
+             (unsigned)out_frames, MUSE_AUDIO_RATE);
+    return off == out_frames;
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,14 +370,15 @@ static bool speak_chunk(const char *base, const char *chunk, int speaker) {
     free(query);
     if (!wav) return false;
     wav_t parsed;
+    bool played = false;
     if (wav_parse(wav, wav_len, &parsed)) {
-        wav_play(&parsed);
+        played = wav_play(&parsed);
     } else {
         ESP_LOGW(TAG, "synthesis response is not PCM WAV (%u bytes)",
                  (unsigned)wav_len);
     }
     free(wav);
-    return true;
+    return played;
 }
 
 static void vv_task(void *arg) {
@@ -485,8 +490,9 @@ cJSON *voicevox_say_command(cJSON *params) {
     int speaker = -1;
     cJSON *sp = cJSON_GetObjectItem(params, "speaker");
     if (sp) {
-        if (!cJSON_IsNumber(sp) || sp->valueint < 0 || sp->valueint > 9999) {
-            return vv_error("invalid_params", "speaker must be 0-9999");
+        if (!cJSON_IsNumber(sp) || sp->valuedouble < 0 || sp->valuedouble > INT_MAX
+            || sp->valuedouble != (double)sp->valueint) {
+            return vv_error("invalid_params", "speaker must be a nonnegative integer");
         }
         speaker = sp->valueint;
     }
@@ -514,6 +520,14 @@ cJSON *voicevox_say_command(cJSON *params) {
 /* this for every '>' line).                                           */
 
 bool voicevox_console_command(const char *line) {
+    if (strcmp(line, "vv_test") == 0) {
+        char base[VV_URL_MAX + 1];
+        bool queued = vv_base_url(base, sizeof(base)) &&
+            voicevox_say("音声テストです。Wi-Fiから日本語の読み上げができています。", -1);
+        printf("@vv_test %s\n", queued ? "queued" : "error not_configured_or_busy");
+        fflush(stdout);
+        return true;
+    }
     if (strncmp(line, "vv_url=", 7) == 0) {
         const char *url = line + 7;
         size_t n = strlen(url);
@@ -533,17 +547,16 @@ bool voicevox_console_command(const char *line) {
     }
     if (strncmp(line, "vv_speaker=", 11) == 0) {
         const char *s = line + 11;
-        char *end;
-        long v = strtol(s, &end, 10);
-        if (end == s || *end != '\0' || v < 0 || v > 9999) {
+        int v;
+        if (!voicevox_speaker_parse(s, &v)) {
             printf("@vv_speaker error invalid\n");
         } else {
             char buf[16];
-            snprintf(buf, sizeof(buf), "%ld", v);
+            snprintf(buf, sizeof(buf), "%d", v);
             if (!config_set_str(VV_SPEAKER_KEY, buf)) {
                 printf("@vv_speaker error storage\n");
             } else {
-                ESP_LOGI(TAG, "VOICEVOX default speaker set to %ld", v);
+            ESP_LOGI(TAG, "VOICEVOX default speaker set to %d", v);
                 printf("@vv_speaker ok\n");
             }
         }

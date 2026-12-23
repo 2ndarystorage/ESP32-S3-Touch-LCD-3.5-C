@@ -15,6 +15,7 @@
  */
 
 #pragma once
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,8 @@ extern "C" {
 /* Register the UI event callback and create the worker task. Call
  * once at startup. */
 void news_view_start(void);
+/* Queue the same three-headline digest as the hourly read-aloud. */
+bool news_view_speak_headlines(void);
 
 #ifdef __cplusplus
 }

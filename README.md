@@ -7,7 +7,7 @@ Waveshare ESP32-S3-Touch-LCD-3.5-C（SKU 30934、ケース＋OV5640カメラ付�
   （ST7796 SPI）、タッチ FT6336（I2C）、IMU QMI8658、RTC PCF85063、
   電源 AXP2101、音声 ES8311、TFスロット
 - 公式ドキュメント: https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5
-- 現在のバージョン: v1.3.20（`esp32/version.txt`）
+- 現在のバージョン: v1.3.21（`esp32/version.txt`）
 
 ## 主な機能
 
@@ -170,3 +170,13 @@ python3 waveshare-3.5-unified/tools/diagnose_usb.py /dev/cu.usbmodemXXXX \
   Soundの「Voice notes」を有効にした場合は従来の音声ノート経路を使う。
 
 [実機ログ・検証記録](waveshare-3.5-unified/REVIEW-1.3.20.md)。
+
+## v1.3.21 iPhoneなしのニュース読み上げ
+
+Wi-Fi接続中の本体がニュースを取得し、MacのVOICEVOX Nemoで合成した日本語音声を本体で再生する。
+iPhone・Museペアリング・クラウド音声APIキーは不要。Macは起動・ログイン済みでスリープしていないことが必要。
+
+Nemoの音声ID `10005` に対応し、日本語テスト文とニュース3件の取得・音声合成・PCM出力を実機確認した。
+この構成はニュース読み上げ用で、チャットボットのSTTとは別の設定となる。
+
+[Mac音声サーバーの設定](waveshare-3.5-unified/VOICEVOX-MAC.md)・[実機確認記録](waveshare-3.5-unified/REVIEW-1.3.21.md)。

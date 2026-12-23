@@ -40,6 +40,9 @@ extern bool muse_orient_debug(int *, int *, int *, int *);
 #include "identity.h"
 #include "wifi_known.h"
 #include "wifi_mgr.h"
+#if CONFIG_HOMEHUB_NEWS_VIEW
+#include "news_view.h"
+#endif
 
 static const char *TAG = "settings_console";
 
@@ -168,6 +171,13 @@ static void print_status(void)
 
 bool settings_console_command(const char *line)
 {
+#if CONFIG_HOMEHUB_NEWS_VIEW
+    if (strcmp(line, "news_speak") == 0) {
+        printf("@news_speak %s\n", news_view_speak_headlines() ? "queued" : "error busy");
+        fflush(stdout);
+        return true;
+    }
+#endif
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_LCD_35
     if (waveshare_ota_console(line)) return true;
 #endif
